@@ -47,20 +47,38 @@ cmake --build build --config Release
 
 ### 打包发布
 
-根目录的 `build_release.bat` 会完成整套发布流程：编译 → 部署 Qt 运行时 → 预渲染公式对照表 → 生成免安装 zip → 调用 [Inno Setup](https://jrsoftware.org/isinfo.php) 生成安装包。需要先安装 Inno Setup 6（`winget install JRSoftware.InnoSetup`），安装脚本位于 `installer/leap.iss`。
+根目录的 `build_release.bat` 会完成整套发布流程：编译 → 部署 Qt 运行时 → 预渲染公式对照表 → 生成免安装 zip → 调用 [Inno Setup](https://jrsoftware.org/isinfo.php) 生成安装包 → 生成并签名更新清单。需要先安装 Inno Setup 6（`winget install JRSoftware.InnoSetup`），安装脚本位于 `installer/leap.iss`。
 
 ```bat
 build_release.bat
 ```
 
-产物在 `release/` 目录下：`leap-v<版本>-win64/`（免安装目录）、`.zip` 压缩包、`leap-<版本>-setup.exe` 安装包。
+产物在 `release/` 目录下：`leap-v<版本>-win64/`（免安装目录）、`.zip` 压缩包、`leap-<版本>-setup.exe` 安装包，以及 `latest.json` 与 `latest.json.sig`（联网更新用的清单和它的签名）。
 
 > **版本号只写在根目录的 `VERSION.txt` 文件里**（单行，形如 `2.16.2`）。
-> `Version.h`、`leap.rc`、免安装包名、安装包名全部由 CMake / `build_release.bat`
+> `LeapVersion.h`、`leap.rc`、免安装包名、安装包名全部由 CMake / `build_release.bat`
 > 从它自动生成，请勿手动改动其它位置的版本号。
 
 > 注意：`MindMapIO::CURRENT_VERSION` 是 **`.mindmap` 文件格式版本**，
-> 与产品版本号无关，不要跟着 `VERSION` 一起改。
+> 与产品版本号无关，不要跟着 `VERSION.txt` 一起改。
+
+### 联网更新的发布要求
+
+程序通过 `https://github.com/xi2mu2/leap/releases/latest/download/latest.json` 读取更新清单，
+客户端**只接受签名有效的清单**才会自动下载。因此每个 GitHub Release 必须上传四个附件：
+
+| 附件 | 说明 |
+| --- | --- |
+| `leap-<版本>-setup.exe` | 安装版 |
+| `leap-v<版本>-win64.zip` | 免安装版 |
+| `latest.json` | 更新清单（由 `build_release.bat` 生成，含各包的 SHA-256） |
+| `latest.json.sig` | 清单签名（少这个客户端只会提示有更新，不会自动下载） |
+
+清单用 RSA-3072 私钥签名，公钥编译进程序（[update/UpdatePublicKey.h](update/UpdatePublicKey.h)）。
+私钥放在 `.release-key/`（已被 `.gitignore` 排除，**绝不可入库**），
+首次发布前用 `tools/gen_signing_key.ps1` 生成一次即可，之后 `build_release.bat` 自动签名。
+换密钥会让所有已安装的旧版本无法自动更新，因此务必离线备份该目录。
+
 
 ## 插件开发
 

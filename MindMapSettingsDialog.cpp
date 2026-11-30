@@ -240,6 +240,9 @@ void MindMapSettingsDialog::buildUi() {
     m_pageDefs.append({QStringLiteral("plugins"), QStringLiteral("插件"),
                        QStringLiteral("查看已安装的插件，并控制是否启用。"), false,
                        wrapPage(buildPluginsPage())});
+    m_pageDefs.append({QStringLiteral("update"), QStringLiteral("更新"),
+                       QStringLiteral("检查新版本、查看更新说明，并打开发布页。"), false,
+                       wrapPage(buildUpdatePage())});
 
     // 插件提供的整页追加在最后。每次打开设置窗口都重新索取一遍控件
     // （契约要求插件 createSettingsPage() 必须新建，不能缓存）。
@@ -1324,6 +1327,13 @@ QWidget* MindMapSettingsDialog::buildPluginsPage() {
 
     refreshPluginRows();
     return page;
+}
+
+QWidget* MindMapSettingsDialog::buildUpdatePage() {
+    // 更新页自己带一套布局（版本卡片 + 更新说明卡片 + 操作按钮），
+    // 不需要再套 groupCard，直接把它作为整页内容交给 wrapPage 加滚动。
+    m_updatePage = new leap::update::UpdatePage(this);
+    return m_updatePage;
 }
 
 QWidget* MindMapSettingsDialog::buildPluginRow(const PluginLoadRecord& record) {

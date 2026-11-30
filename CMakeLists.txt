@@ -13,7 +13,7 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 # 如果本地 Qt 不在 PATH 中，请取消注释并修改为你的 Qt 安装路径
 # set(CMAKE_PREFIX_PATH "C:/Qt/6.5.3/mingw_64")
 
-find_package(Qt6 REQUIRED COMPONENTS Core Widgets Svg)
+find_package(Qt6 REQUIRED COMPONENTS Core Widgets Svg Network)
 
 # ========== 版本号单一真源 ==========
 # 版本号只写在根目录的 VERSION 文件里（单行，形如 2.16.2）。
@@ -40,6 +40,16 @@ configure_file(
 )
 
 message(STATUS "leap version: ${LEAP_VERSION} (${LEAP_VERSION_CSV})")
+
+# ========== 联网更新模块（update/）==========
+# 版本比较、清单解析、检查器与设置页。这些源文件同时被主程序、
+# 设置预览工具和两个新测试使用，所以集中收集一次。
+file(GLOB LEAP_UPDATE_SOURCES
+    "${CMAKE_SOURCE_DIR}/update/*.cpp"
+)
+file(GLOB LEAP_UPDATE_HEADERS
+    "${CMAKE_SOURCE_DIR}/update/*.h"
+)
 
 # 收集 jkqtmathtext 库的所有源文件
 file(GLOB_RECURSE JKQTMATHTEXT_SOURCES
@@ -133,28 +143,38 @@ add_executable(leap WIN32
     PluginManager.h
     LeapHostBridge.cpp
     LeapHostBridge.h
+    ${LEAP_UPDATE_SOURCES}
+    ${LEAP_UPDATE_HEADERS}
     leap.qrc
     ${JKQTMATHTEXT_SOURCES}
     ${JKQTCOMMON_SOURCES}
     ${LEAP_RC_FILE}
 )
 
-target_link_libraries(leap Qt6::Core Qt6::Widgets Qt6::Svg)
+target_link_libraries(leap Qt6::Core Qt6::Widgets Qt6::Svg Qt6::Network)
 
 # LeapVersion.h 由 VERSION 生成在 build/generated 下，主程序需要这个 include 路径。
-target_include_directories(leap PRIVATE "${LEAP_GENERATED_DIR}")
+# update/ 下的头文件用 "update/xxx.h" 这种带目录前缀的形式包含，
+# 因此把源码根目录加入包含路径；漏掉的话编译器会找不到 update/UpdateChecker.h。
+target_include_directories(leap PRIVATE "${CMAKE_SOURCE_DIR}" "${LEAP_GENERATED_DIR}")
 
 include(CTest)
 if(BUILD_TESTING)
+    # 复用主程序源列表（LEAP_CACHE_TEST_SOURCES）的测试目标，必须和 leap 链接
+    # 同样的 Qt 模块：update/UpdateChecker.cpp 属于主程序源，用到了
+    # QNetworkAccessManager，漏掉 Qt6::Network 会直接链接失败。
+    # ManifestSignature.cpp 用 CNG 验签，因此还要 bcrypt。
+    set(LEAP_MAIN_TEST_LINK_LIBS Qt6::Core Qt6::Widgets Qt6::Svg Qt6::Network)
+
     # Exercise real node/document/image mutations and file round trips.
     get_target_property(LEAP_CACHE_TEST_SOURCES leap SOURCES)
     list(REMOVE_ITEM LEAP_CACHE_TEST_SOURCES main.cpp leap.qrc ${LEAP_RC_FILE})
     add_executable(mindmap_serialization_cache_test
         tests/MindMapSerializationCacheTest.cpp ${LEAP_CACHE_TEST_SOURCES})
-    target_include_directories(mindmap_serialization_cache_test PRIVATE "${CMAKE_SOURCE_DIR}/libs" "${LEAP_GENERATED_DIR}")
-    target_link_libraries(mindmap_serialization_cache_test PRIVATE Qt6::Core Qt6::Widgets Qt6::Svg)
+    target_include_directories(mindmap_serialization_cache_test PRIVATE "${CMAKE_SOURCE_DIR}" "${CMAKE_SOURCE_DIR}/libs" "${LEAP_GENERATED_DIR}")
+    target_link_libraries(mindmap_serialization_cache_test PRIVATE ${LEAP_MAIN_TEST_LINK_LIBS})
     if(WIN32)
-        target_link_libraries(mindmap_serialization_cache_test PRIVATE dwmapi)
+        target_link_libraries(mindmap_serialization_cache_test PRIVATE dwmapi bcrypt)
     endif()
     add_test(NAME mindmap_serialization_cache_test COMMAND mindmap_serialization_cache_test)
     set_tests_properties(mindmap_serialization_cache_test PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
@@ -163,10 +183,10 @@ if(BUILD_TESTING)
     # 因此复用 leap 的源列表（同 mindmap_serialization_cache_test）。
     add_executable(mindmap_mermaid_test
         tests/MindMapMermaidTest.cpp ${LEAP_CACHE_TEST_SOURCES})
-    target_include_directories(mindmap_mermaid_test PRIVATE "${CMAKE_SOURCE_DIR}/libs" "${LEAP_GENERATED_DIR}")
-    target_link_libraries(mindmap_mermaid_test PRIVATE Qt6::Core Qt6::Widgets Qt6::Svg)
+    target_include_directories(mindmap_mermaid_test PRIVATE "${CMAKE_SOURCE_DIR}" "${CMAKE_SOURCE_DIR}/libs" "${LEAP_GENERATED_DIR}")
+    target_link_libraries(mindmap_mermaid_test PRIVATE ${LEAP_MAIN_TEST_LINK_LIBS})
     if(WIN32)
-        target_link_libraries(mindmap_mermaid_test PRIVATE dwmapi)
+        target_link_libraries(mindmap_mermaid_test PRIVATE dwmapi bcrypt)
     endif()
     add_test(NAME mindmap_mermaid_test COMMAND mindmap_mermaid_test)
     set_tests_properties(mindmap_mermaid_test PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
@@ -174,10 +194,10 @@ if(BUILD_TESTING)
     # Markdown 大纲导入/导出：验证层级解析、公式围栏、任务列表降级与图片往返。
     add_executable(mindmap_markdown_test
         tests/MindMapMarkdownTest.cpp ${LEAP_CACHE_TEST_SOURCES})
-    target_include_directories(mindmap_markdown_test PRIVATE "${CMAKE_SOURCE_DIR}/libs" "${LEAP_GENERATED_DIR}")
-    target_link_libraries(mindmap_markdown_test PRIVATE Qt6::Core Qt6::Widgets Qt6::Svg)
+    target_include_directories(mindmap_markdown_test PRIVATE "${CMAKE_SOURCE_DIR}" "${CMAKE_SOURCE_DIR}/libs" "${LEAP_GENERATED_DIR}")
+    target_link_libraries(mindmap_markdown_test PRIVATE ${LEAP_MAIN_TEST_LINK_LIBS})
     if(WIN32)
-        target_link_libraries(mindmap_markdown_test PRIVATE dwmapi)
+        target_link_libraries(mindmap_markdown_test PRIVATE dwmapi bcrypt)
     endif()
     add_test(NAME mindmap_markdown_test COMMAND mindmap_markdown_test)
     set_tests_properties(mindmap_markdown_test PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
@@ -187,10 +207,10 @@ if(BUILD_TESTING)
     # 绝对坐标之间跳变。
     add_executable(mindmap_layout_stability_test
         tests/MindMapLayoutStabilityTest.cpp ${LEAP_CACHE_TEST_SOURCES})
-    target_include_directories(mindmap_layout_stability_test PRIVATE "${CMAKE_SOURCE_DIR}/libs" "${LEAP_GENERATED_DIR}")
-    target_link_libraries(mindmap_layout_stability_test PRIVATE Qt6::Core Qt6::Widgets Qt6::Svg)
+    target_include_directories(mindmap_layout_stability_test PRIVATE "${CMAKE_SOURCE_DIR}" "${CMAKE_SOURCE_DIR}/libs" "${LEAP_GENERATED_DIR}")
+    target_link_libraries(mindmap_layout_stability_test PRIVATE ${LEAP_MAIN_TEST_LINK_LIBS})
     if(WIN32)
-        target_link_libraries(mindmap_layout_stability_test PRIVATE dwmapi)
+        target_link_libraries(mindmap_layout_stability_test PRIVATE dwmapi bcrypt)
     endif()
     add_test(NAME mindmap_layout_stability_test COMMAND mindmap_layout_stability_test)
     set_tests_properties(mindmap_layout_stability_test PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
@@ -199,10 +219,10 @@ if(BUILD_TESTING)
     # 内容在屏幕上的位置，否则用户会看到画面跳变。
     add_executable(mindmap_viewport_stability_test
         tests/MindMapViewportStabilityTest.cpp ${LEAP_CACHE_TEST_SOURCES})
-    target_include_directories(mindmap_viewport_stability_test PRIVATE "${CMAKE_SOURCE_DIR}/libs" "${LEAP_GENERATED_DIR}")
-    target_link_libraries(mindmap_viewport_stability_test PRIVATE Qt6::Core Qt6::Widgets Qt6::Svg)
+    target_include_directories(mindmap_viewport_stability_test PRIVATE "${CMAKE_SOURCE_DIR}" "${CMAKE_SOURCE_DIR}/libs" "${LEAP_GENERATED_DIR}")
+    target_link_libraries(mindmap_viewport_stability_test PRIVATE ${LEAP_MAIN_TEST_LINK_LIBS})
     if(WIN32)
-        target_link_libraries(mindmap_viewport_stability_test PRIVATE dwmapi)
+        target_link_libraries(mindmap_viewport_stability_test PRIVATE dwmapi bcrypt)
     endif()
     add_test(NAME mindmap_viewport_stability_test COMMAND mindmap_viewport_stability_test)
     set_tests_properties(mindmap_viewport_stability_test PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
@@ -251,13 +271,60 @@ if(BUILD_TESTING)
     target_link_libraries(mindmap_version_test PRIVATE Qt6::Core Qt6::Widgets Qt6::Svg)
     add_test(NAME mindmap_version_test COMMAND mindmap_version_test)
 
+    # 版本号比较：解析与比较的纯函数，是"是否有更新"判定的唯一依据，
+    # 必须覆盖 v 前缀、缺段、构建元数据与数字段逐位比较等边界。
+    add_executable(mindmap_version_compare_test
+        tests/VersionCompareTest.cpp
+        update/VersionCompare.cpp
+        update/VersionCompare.h
+    )
+    target_include_directories(mindmap_version_compare_test PRIVATE
+        "${CMAKE_SOURCE_DIR}"
+        "${LEAP_GENERATED_DIR}"
+    )
+    target_link_libraries(mindmap_version_compare_test PRIVATE Qt6::Core)
+    add_test(NAME mindmap_version_compare_test COMMAND mindmap_version_compare_test)
+
+    # 更新清单解析：官方 latest.json 与 GitHub Releases API 两种格式都要能认，
+    # 解析失败必须给出可读原因，否则界面只会显示「检查失败」无法排查。
+    add_executable(mindmap_update_manifest_test
+        tests/UpdateManifestTest.cpp
+        update/UpdateManifest.cpp
+        update/UpdateManifest.h
+        update/VersionCompare.cpp
+        update/VersionCompare.h
+    )
+    target_include_directories(mindmap_update_manifest_test PRIVATE
+        "${CMAKE_SOURCE_DIR}"
+        "${LEAP_GENERATED_DIR}"
+    )
+    target_link_libraries(mindmap_update_manifest_test PRIVATE Qt6::Core)
+    add_test(NAME mindmap_update_manifest_test COMMAND mindmap_update_manifest_test)
+
+    # 清单签名验签：整条更新链路上唯一的安全边界。正向向量保证正确签名
+    # 能过，负向向量保证改一个字节就过不了。CNG 验签因此要 bcrypt。
+    add_executable(mindmap_manifest_signature_test
+        tests/ManifestSignatureTest.cpp
+        update/ManifestSignature.cpp
+        update/ManifestSignature.h
+    )
+    target_include_directories(mindmap_manifest_signature_test PRIVATE
+        "${CMAKE_SOURCE_DIR}"
+        "${LEAP_GENERATED_DIR}"
+    )
+    target_link_libraries(mindmap_manifest_signature_test PRIVATE Qt6::Core)
+    if(WIN32)
+        target_link_libraries(mindmap_manifest_signature_test PRIVATE bcrypt)
+    endif()
+    add_test(NAME mindmap_manifest_signature_test COMMAND mindmap_manifest_signature_test)
+
     # ReplaceDocumentCommand 往返：插件批量改写文档（LeapDocumentWriter）的底座。
     add_executable(mindmap_document_replace_test
         tests/MindMapDocumentReplaceTest.cpp ${LEAP_CACHE_TEST_SOURCES})
-    target_include_directories(mindmap_document_replace_test PRIVATE "${CMAKE_SOURCE_DIR}/libs" "${LEAP_GENERATED_DIR}")
-    target_link_libraries(mindmap_document_replace_test PRIVATE Qt6::Core Qt6::Widgets Qt6::Svg)
+    target_include_directories(mindmap_document_replace_test PRIVATE "${CMAKE_SOURCE_DIR}" "${CMAKE_SOURCE_DIR}/libs" "${LEAP_GENERATED_DIR}")
+    target_link_libraries(mindmap_document_replace_test PRIVATE ${LEAP_MAIN_TEST_LINK_LIBS})
     if(WIN32)
-        target_link_libraries(mindmap_document_replace_test PRIVATE dwmapi)
+        target_link_libraries(mindmap_document_replace_test PRIVATE dwmapi bcrypt)
     endif()
     add_test(NAME mindmap_document_replace_test COMMAND mindmap_document_replace_test)
     set_tests_properties(mindmap_document_replace_test PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
@@ -266,6 +333,9 @@ endif()
 # 【新增】Windows 下链接 dwmapi 库（用于深色模式标题栏）
 if(WIN32)
     target_link_libraries(leap dwmapi)
+    # update/ManifestSignature.cpp 用 Windows CNG（BCrypt）做 RSA-3072 验签，
+    # 不为这一个功能引第三方加密库。
+    target_link_libraries(leap bcrypt)
 endif()
 
 # include 路径指向 libs/
@@ -302,11 +372,20 @@ if(WIN32)
         COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${LEAP_QT_ROOT}/bin/Qt6Gui.dll" "$<TARGET_FILE_DIR:leap>/Qt6Gui.dll"
         COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${LEAP_QT_ROOT}/bin/Qt6Widgets.dll" "$<TARGET_FILE_DIR:leap>/Qt6Widgets.dll"
         COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${LEAP_QT_ROOT}/bin/Qt6Svg.dll" "$<TARGET_FILE_DIR:leap>/Qt6Svg.dll"
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${LEAP_QT_ROOT}/bin/Qt6Network.dll" "$<TARGET_FILE_DIR:leap>/Qt6Network.dll"
         COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${LEAP_MINGW_BIN}/libgcc_s_seh-1.dll" "$<TARGET_FILE_DIR:leap>/libgcc_s_seh-1.dll"
         COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${LEAP_MINGW_BIN}/libstdc++-6.dll" "$<TARGET_FILE_DIR:leap>/libstdc++-6.dll"
         COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${LEAP_MINGW_BIN}/libwinpthread-1.dll" "$<TARGET_FILE_DIR:leap>/libwinpthread-1.dll"
         COMMAND "${CMAKE_COMMAND}" -E make_directory "$<TARGET_FILE_DIR:leap>/platforms"
         COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${LEAP_QT_ROOT}/plugins/platforms/qwindows.dll" "$<TARGET_FILE_DIR:leap>/platforms/qwindows.dll"
+        # 联网更新用 QNetworkAccessManager：除 Qt6Network.dll 外，还必须带上
+        # TLS 后端与网络信息插件，否则 HTTPS 请求会因找不到后端而失败。
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "$<TARGET_FILE_DIR:leap>/tls"
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${LEAP_QT_ROOT}/plugins/tls/qcertonlybackend.dll" "$<TARGET_FILE_DIR:leap>/tls/qcertonlybackend.dll"
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${LEAP_QT_ROOT}/plugins/tls/qopensslbackend.dll" "$<TARGET_FILE_DIR:leap>/tls/qopensslbackend.dll"
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${LEAP_QT_ROOT}/plugins/tls/qschannelbackend.dll" "$<TARGET_FILE_DIR:leap>/tls/qschannelbackend.dll"
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "$<TARGET_FILE_DIR:leap>/networkinformation"
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${LEAP_QT_ROOT}/plugins/networkinformation/qnetworklistmanager.dll" "$<TARGET_FILE_DIR:leap>/networkinformation/qnetworklistmanager.dll"
         COMMAND "${CMAKE_COMMAND}" -E make_directory "$<TARGET_FILE_DIR:leap>/styles"
         COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${LEAP_QT_ROOT}/plugins/styles/qwindowsvistastyle.dll" "$<TARGET_FILE_DIR:leap>/styles/qwindowsvistastyle.dll"
         VERBATIM
@@ -324,14 +403,17 @@ add_executable(settings_preview EXCLUDE_FROM_ALL
     SettingsWidgets.cpp
     SettingsWidgets.h
     UiTheme.h
+    ${LEAP_UPDATE_SOURCES}
+    ${LEAP_UPDATE_HEADERS}
     leap.qrc
 )
 
-target_link_libraries(settings_preview Qt6::Core Qt6::Widgets Qt6::Svg)
+target_link_libraries(settings_preview Qt6::Core Qt6::Widgets Qt6::Svg Qt6::Network)
 
 if(WIN32)
     # 设置窗口同样需要 DwmSetWindowAttribute 点亮深色标题栏。
-    target_link_libraries(settings_preview dwmapi)
+    # 设置页里嵌了 UpdatePage，会间接用到 ManifestSignature 的 CNG 验签。
+    target_link_libraries(settings_preview dwmapi bcrypt)
 endif()
 
 target_include_directories(settings_preview PRIVATE

@@ -78,15 +78,15 @@ if exist "%BUILD_DIR%\leap.exe" (
     )
 )
 
-echo [1/6] Configure Release build...
+echo [1/7] Configure Release build...
 cmake -S "%PROJECT_DIR%" -B "%BUILD_DIR%" -G "MinGW Makefiles" -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="%QT_DIR%"
 if errorlevel 1 exit /b 1
 
-echo [2/6] Build executables...
+echo [2/7] Build executables...
 cmake --build "%BUILD_DIR%" --target leap leap_formula_renderer -j %NUMBER_OF_PROCESSORS%
 if errorlevel 1 exit /b 1
 
-echo [3/6] Prepare package directory...
+echo [3/7] Prepare package directory...
 if exist "%PACKAGE_DIR%" rd /s /q "%PACKAGE_DIR%"
 if exist "%ZIP_PATH%" del /f /q "%ZIP_PATH%"
 mkdir "%PACKAGE_DIR%"
@@ -104,7 +104,7 @@ if exist "%PROJECT_DIR%\docs\PLUGINS.md" (
 )
 echo 把插件文件夹（内含 dll）拷到此处，重启 leap 后生效。> "%PACKAGE_DIR%\plugins\安装说明.txt"
 
-echo [4/6] Deploy Qt runtime...
+echo [4/7] Deploy Qt runtime...
 "%QT_DIR%\bin\windeployqt.exe" --no-translations --qtpaths "%QT_DIR%\bin\qtpaths.exe" "%PACKAGE_DIR%\leap.exe"
 if errorlevel 1 exit /b 1
 
@@ -112,7 +112,7 @@ if exist "%MINGW_DIR%\bin\libgcc_s_seh-1.dll" copy /y "%MINGW_DIR%\bin\libgcc_s_
 if exist "%MINGW_DIR%\bin\libstdc++-6.dll" copy /y "%MINGW_DIR%\bin\libstdc++-6.dll" "%PACKAGE_DIR%\" >nul
 if exist "%MINGW_DIR%\bin\libwinpthread-1.dll" copy /y "%MINGW_DIR%\bin\libwinpthread-1.dll" "%PACKAGE_DIR%\" >nul
 
-echo [5/6] Pre-render formula cheatsheet...
+echo [5/7] Pre-render formula cheatsheet...
 rem 公式对照表图片由 leap_formula_renderer 生成，输出到工作目录下的 formula_cheatsheet\
 rem 这里在包目录内运行，图片直接落在 leap.exe 旁边；渲染器本身不随包发布。
 if exist "%BUILD_DIR%\leap_formula_renderer.exe" (
@@ -125,7 +125,7 @@ if exist "%BUILD_DIR%\leap_formula_renderer.exe" (
     echo WARNING: leap_formula_renderer.exe not built, formula cheatsheet will be missing
 )
 
-echo [6/6] Create zip package and installer...
+echo [6/7] Create zip package and installer...
 powershell -NoProfile -ExecutionPolicy Bypass -Command "Compress-Archive -Path '%PACKAGE_DIR%\*' -DestinationPath '%ZIP_PATH%' -Force"
 if errorlevel 1 exit /b 1
 
@@ -140,10 +140,50 @@ if exist "%ISCC%" (
     echo          winget install JRSoftware.InnoSetup
 )
 
+rem ================ [7/7] 生成并签名更新清单 ================
+rem latest.json 是客户端「检查更新」唯一读取的文件。它必须包含每个产物
+rem 的真实大小与真实 SHA-256（客户端拿不到哈希就拒绝下载），并由
+rem release-key 私钥签名（客户端用内置公钥验签，验不过就不允许自动安装）。
+rem
+rem 私钥只在本机 .release-key\ 下，且已在 .gitignore 里。没有私钥时这里
+rem 只生成不签名的清单并给出警告 —— 发布前必须补签名，否则新版本对
+rem 所有老客户端都只会提示「未验证签名，请手动下载」。
+echo [7/7] Generate and sign update manifest...
+set "NOTES_FILE=%TEMP%\leap-release-notes-%RANDOM%.md"
+(
+    echo leap v%APP_VERSION%
+    echo.
+    echo 请在此处填写本次发布的改动说明（可用 Markdown 列表）。
+) > "%NOTES_FILE%"
+
+set "INSTALLER_PATH=%DIST_ROOT%\leap-%APP_VERSION%-setup.exe"
+set "MANIFEST_ARGS=-Version %APP_VERSION% -OutFile "%DIST_ROOT%\latest.json" -Portable "%ZIP_PATH%" -NotesFile "%NOTES_FILE%""
+if exist "%INSTALLER_PATH%" set "MANIFEST_ARGS=%MANIFEST_ARGS% -Installer "%INSTALLER_PATH%""
+
+powershell -NoProfile -ExecutionPolicy Bypass -File "%PROJECT_DIR%\tools\gen_manifest.ps1" %MANIFEST_ARGS%
+if errorlevel 1 (
+    echo WARNING: manifest generation failed. Publish latest.json manually,
+    echo          otherwise clients cannot see this release.
+) else (
+    echo Manifest:   %DIST_ROOT%\latest.json
+    if exist "%DIST_ROOT%\latest.json.sig" (
+        echo Signature:  %DIST_ROOT%\latest.json.sig
+    ) else (
+        echo WARNING: latest.json was NOT signed. Run tools\gen_signing_key.ps1
+        echo          once, then re-run this step, or clients will refuse
+        echo          automatic installation of this release.
+    )
+)
+del /f /q "%NOTES_FILE%" >nul 2>nul
+
 echo ========================================
 echo Done.
 echo Package directory: %PACKAGE_DIR%
 echo Zip package:       %ZIP_PATH%
 if exist "%DIST_ROOT%\leap-%APP_VERSION%-setup.exe" echo Installer:          %DIST_ROOT%\leap-%APP_VERSION%-setup.exe
+if exist "%DIST_ROOT%\latest.json" echo Manifest:           %DIST_ROOT%\latest.json
+echo ========================================
+echo Reminder: upload the zip, the setup.exe, latest.json AND latest.json.sig
+echo           to the GitHub release for tag v%APP_VERSION%
 echo ========================================
 endlocal

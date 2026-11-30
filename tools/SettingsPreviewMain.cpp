@@ -64,7 +64,7 @@ void renderTheme(const QString& outputDir, const QString& mode, const QString& s
 
     const QStringList pageNames = {QStringLiteral("node"), QStringLiteral("paragraph"),
                                    QStringLiteral("theme"), QStringLiteral("operation"),
-                                   QStringLiteral("plugins")};
+                                   QStringLiteral("plugins"), QStringLiteral("update")};
 
     if (qEnvironmentVariableIsSet("SETTINGS_PREVIEW_DEBUG")) {
         nav->setCurrentRow(0);

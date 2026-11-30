@@ -146,6 +146,28 @@ QListWidget#categoryList::item:hover { background: @NAV_HOVER; }
 QListWidget#categoryList::item:selected { background: @NAV_SELECTED; color: @ACCENT; font-weight: 600; }
 
 QFrame#groupCard { background: @CARD; border: 1px solid @BORDER; border-radius: 10px; }
+/* 下载进度条。默认样式的槽是白底，深色主题下会露出一条亮白横杠，
+   因此显式跟随主题：槽用 CONTROL 底色，填充用强调色。 */
+QProgressBar#updateProgress {
+    background: @CONTROL;
+    border: 0;
+    border-radius: 4px;
+    height: 8px;
+}
+QProgressBar#updateProgress::chunk {
+    background: @ACCENT;
+    border-radius: 4px;
+}
+/* 更新说明是一段只读富文本。默认的 QTextEdit 底色是白纸，深色主题下会
+   出现一块刺眼的白框，因此显式跟随卡片底色、去掉边框。 */
+QTextBrowser#updateNotes {
+    background: transparent;
+    border: 0;
+    color: @TEXT_LABEL;
+    font-size: 13px;
+    selection-background-color: @ACCENT_SOFT;
+    selection-color: @ACCENT;
+}
 QFrame#previewPanel { background: @BG; border: 1px solid @BORDER; border-radius: 10px; }
 QFrame#previewHeader {
     background: @CARD;

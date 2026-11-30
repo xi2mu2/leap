@@ -22,6 +22,9 @@ CMakeLists.txt.user*
 # 本地字体素材：约 29 MB，未参与构建与打包，不入库
 font/
 
+# 更新清单签名私钥：绝不能入库
+.release-key/
+
 # 本地临时文件
 .tmp_probe/
 .tmp_*/

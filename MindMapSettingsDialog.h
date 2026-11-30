@@ -4,6 +4,8 @@
 // 只用到 PluginLoadRecord 这个纯数据结构，不调用 PluginManager 的任何函数，
 // 因此设置窗口不依赖插件加载器的实现（也不需要在预览工具里链接它）。
 #include "PluginManager.h"
+// 「软件更新」页是设置窗口里的一页，类型在 leap::update 里。
+#include "update/UpdatePage.h"
 
 #include <QDialog>
 #include <QString>
@@ -80,6 +82,8 @@ private:
     QWidget* buildThemePage();
     QWidget* buildOperationPage();
     QWidget* buildPluginsPage();
+    // 软件更新页：直接复用 leap::update::UpdatePage，这里只负责把它接进分页表。
+    QWidget* buildUpdatePage();
     // 插件页里一行：名称 / 路径 / 状态，右侧预留开关位。
     QWidget* buildPluginRow(const PluginLoadRecord& record);
     // 重建插件列表内容（本轮只在构造时调用一次，留给将来"重新扫描"用）。
@@ -225,6 +229,8 @@ private:
     QLabel* m_pluginRestartHint = nullptr;
     // 只为跟着主题换强调色；行重建时一起清空。
     QList<ToggleSwitch*> m_pluginToggles;
+    // 软件更新页。拥有它的生命周期，避免提前析构。
+    leap::update::UpdatePage* m_updatePage = nullptr;
 
     // 插件提供的附加设置页（构造时传入，buildUi() 里逐页索取控件）。
     QList<PluginSettingsPage> m_pluginPages;

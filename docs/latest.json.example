@@ -1,0 +1,40 @@
+# 生成的更新清单（latest.json）长什么样、字段各是什么含义。
+#
+# 这是**模板**，不是实际发布用的清单。build_release.bat 会按真实版本号、
+# 真实文件大小和真实 SHA-256 填一份出来写到 release\latest.json。
+# 参考这份文件可以知道每个字段的含义与约束。
+{
+  "schema": 1,
+
+  "channel": "stable",
+
+  "version": "2.18.0",
+
+  "displayVersion": "v2.18.0",
+
+  "releasedAt": "2026-12-01T00:00:00Z",
+
+  "minSupportedVersion": "2.16.0",
+
+  "notes": "本版本改了什么。这里是纯文本或 Markdown，客户端会原样显示在设置页的更新说明区域。",
+
+  "releaseUrl": "https://github.com/xi2mu2/leap/releases/tag/v2.18.0",
+
+  "_comment_assets": "两个产物各自的下载地址、大小与哈希。sha256 缺一不可 —— 客户端拿不到哈希就拒绝下载。也可用 mirrors 数组提供备用地址。",
+  "assets": {
+    "installer": {
+      "url": "https://github.com/xi2mu2/leap/releases/download/v2.18.0/leap-2.18.0-setup.exe",
+      "mirrors": [
+        "https://example-cdn.example.com/leap/leap-2.18.0-setup.exe"
+      ],
+      "size": 19474000,
+      "sha256": "把安装包的 SHA-256 填在这里（64 位小写十六进制）"
+    },
+    "portable": {
+      "url": "https://github.com/xi2mu2/leap/releases/download/v2.18.0/leap-v2.18.0-win64.zip",
+      "mirrors": [],
+      "size": 24216000,
+      "sha256": "把免安装 zip 的 SHA-256 填在这里（64 位小写十六进制）"
+    }
+  }
+}
