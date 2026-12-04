@@ -12,6 +12,11 @@
 #       -Portable  release\leap-v2.18.0-win64.zip `
 #       -OutFile   release\latest.json `
 #       [-Notes "改动说明"] [-Channel stable] [-Repo xi2mu2/leap]
+#       [-NetdiskFile release\\netdisk-v2.18.0.json]
+#
+# -NetdiskFile 指向一个 {"url": "...", "pwd": "..."} 文件。网盘入口写进清单顶层
+# netdisk 字段，必须在签名前提供：签名覆盖 latest.json 的原始字节，生成后再改
+# 清单会让客户端验签一律失败。
 
 param(
     [Parameter(Mandatory = $true)][string]$Version,
@@ -23,6 +28,8 @@ param(
     [string]$Channel = 'stable',
     [string]$Repo = 'xi2mu2/leap',
     [string]$MinSupportedVersion = '',
+    [string]$NetdiskFile = '',
+    [string]$ReleasedAt = '',
     [switch]$NoSign
 )
 
@@ -77,17 +84,64 @@ if ([string]::IsNullOrWhiteSpace($MinSupportedVersion)) {
     $MinSupportedVersion = $Version
 }
 
+# 网盘手动下载入口。只写进清单顶层 netdisk 字段，**不**写进 assets 的 mirrors：
+# 下载器对 mirrors 做普通 HTTP GET，网盘分享页返回的是 HTML，会被当成镜像去试，
+# 最后 SHA-256 校验失败，反而把正常下载链路带坏。
+#
+# 关键：这一步必须在签名之前完成。签名覆盖的是 latest.json 的原始字节，
+# 任何"生成完再改清单"的动作都会让签名失效，客户端验签一律拒绝。
+$netdisk = $null
+if (-not [string]::IsNullOrWhiteSpace($NetdiskFile)) {
+    if (-not (Test-Path $NetdiskFile)) {
+        throw "网盘信息文件不存在：$NetdiskFile"
+    }
+    $netdisk = (Get-Content -Path $NetdiskFile -Raw -Encoding UTF8) | ConvertFrom-Json
+    if (-not $netdisk -or [string]::IsNullOrWhiteSpace($netdisk.url)) {
+        Write-Warning "网盘信息文件 $NetdiskFile 里没有 url，忽略网盘入口。"
+        $netdisk = $null
+    } else {
+        Write-Host ("  netdisk: {0}" -f $netdisk.url)
+    }
+}
+
+# 补写网盘链接这类「同版本重跑」不应改变发布日期：沿用原清单里的 releasedAt。
+# 只有显式传 -ReleasedAt 或原清单版本不同时才用当前时间。
+if ([string]::IsNullOrWhiteSpace($ReleasedAt)) {
+    $releasedAt = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+    $prevPath = $OutFile
+    if (-not ($prevPath -match '^[A-Za-z]:[\\/]' -or $prevPath.StartsWith('/'))) {
+        $prevPath = Join-Path $repoRoot $OutFile
+    }
+    if (Test-Path $prevPath) {
+        try {
+            $prev = (Get-Content -Path $prevPath -Raw -Encoding UTF8) | ConvertFrom-Json
+            if ($prev.version -eq $Version -and -not [string]::IsNullOrWhiteSpace($prev.releasedAt)) {
+                $releasedAt = $prev.releasedAt
+                Write-Host ("  releasedAt: {0} (same version re-run, keeping original date)" -f $releasedAt)
+            }
+        } catch { }
+    }
+} else {
+    $releasedAt = $ReleasedAt
+    Write-Host ("  releasedAt: {0} (explicit)" -f $releasedAt)
+}
 $manifest = [ordered]@{
     schema              = 1
     channel             = $Channel
     version             = $Version
     displayVersion      = "v$Version"
-    releasedAt          = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+    releasedAt          = $releasedAt
     minSupportedVersion = $MinSupportedVersion
     notes               = $Notes
     releaseUrl          = "https://github.com/$Repo/releases/tag/v$Version"
-    assets              = $assets
 }
+if ($null -ne $netdisk) {
+    $manifest['netdisk'] = [ordered]@{
+        url = $netdisk.url
+        pwd = [string]$netdisk.pwd
+    }
+}
+$manifest['assets'] = $assets
 
 # 允许传绝对路径（含 MSYS 风格的 /tmp/...），只有相对路径才拼到仓库根目录下。
 if ($OutFile -match '^[A-Za-z]:[\\/]' -or $OutFile.StartsWith('/')) {

@@ -1,0 +1,50 @@
+以后每次发布新版本的完整步骤
+
+1. 改版本号：编辑 VERSION.txt，例如 2.18.6。这是唯一版本来源，其他地方全自动。
+
+2. 写更新说明：新建 release/notes-v2.18.6.md，中文 Markdown。这份文件既是设置页里「更新说明」显示的内容，也是 GitHub Release 的正文。
+
+3. 构建：双击或命令行运行 build_release.bat。它会构建、打包、生成 release/latest.json 并自动签名。
+
+4.（可选）要提供网盘入口：
+
+   上一步已经生出 release/leap-<版本>-setup.exe，先把它传到网盘、拿到分享链接，
+   再写 release/netdisk-v<版本>.json：
+
+{
+  "url": "https://wwbjb.lanzout.com/你的分享链接",
+  "pwd": "提取码"
+}
+
+   没提取码就省略 pwd；不想要网盘入口就跳过这步，卡片不显示，行为和以前一样。
+   然后只重跑清单，不要重新构建：
+
+tools\make_manifest.bat
+
+   它会重新生成并签名 release/latest.json，把网盘字段补进去。
+
+5. 上传：
+
+$env:GH_TOKEN = "<你的 token>"
+.\release_upload.ps1
+
+   脚本会自动上传 4 个附件（zip、setup.exe、latest.json、latest.json.sig），不用手工操作。
+   如果这个 Release 已经存在、要覆盖同名附件，就加 -Force：
+
+.\release_upload.ps1 -Force
+
+6. 让老用户升级：装着的旧版本打开「设置 → 更新 → 检查更新」就能看到新版本。
+
+——————————————
+为什么网盘是第 4 步，不是构建之前：
+
+真正的限制不是「必须在构建之前写网盘链接」，而是「网盘链接必须写进签名之前的清单」。
+签名只覆盖 latest.json 的字节，不碰 exe 和 zip，所以产物不变时随时可以重跑
+tools\make_manifest.bat 补写并重签，结果跟构建时一次生成完全一样（同版本重跑会沿用
+原 releasedAt，清单字节可复现）。
+
+而网盘分享链接必须先有安装包、上传后才能拿到，它天然就在构建之后。
+所以是这个顺序，不是之前写的那个顺序。之前那份说明写错了。
+
+注意：永远不要用文本编辑器直接改 release/latest.json，改完签名就失效，
+所有客户端都会拒绝更新。要改就重跑 tools\make_manifest.bat。

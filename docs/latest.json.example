@@ -20,6 +20,12 @@
 
   "releaseUrl": "https://github.com/xi2mu2/leap/releases/tag/v2.18.0",
 
+  "_comment_netdisk": "可选的网盘手动下载入口，给国内网络或公司代理下不了 GitHub 的用户兜底。放这里而不是放进 assets 的 mirrors：网盘分享页返回的是 HTML 页面，不是文件字节，下载器拿它当镜像会 SHA-256 校验失败。程序只把它显示出来并用浏览器打开，提取码需要用户手动输入。整个字段可以不写。",
+  "netdisk": {
+    "url": "https://pan.baidu.com/s/1AbCdEfGhIj",
+    "pwd": "x7k2"
+  },
+
   "_comment_assets": "两个产物各自的下载地址、大小与哈希。sha256 缺一不可 —— 客户端拿不到哈希就拒绝下载。也可用 mirrors 数组提供备用地址。",
   "assets": {
     "installer": {

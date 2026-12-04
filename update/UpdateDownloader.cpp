@@ -1,5 +1,7 @@
 #include "update/UpdateDownloader.h"
 
+#include "update/UpdateLog.h"
+
 #include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
@@ -137,12 +139,18 @@ bool UpdateDownloader::start(const UpdateAsset& asset, const QString& kind,
         return false;
     }
 
+    logUpdate(QStringLiteral("== 开始下载 %1（%2 字节，镜像 %3 个）→ %4")
+                  .arg(m_urls.first())
+                  .arg(m_total)
+                  .arg(m_urls.size())
+                  .arg(m_filePath));
     startAttempt(m_urlIndex);
     return true;
 }
 
 void UpdateDownloader::startAttempt(int index) {
     const QUrl url(m_urls.at(index));
+    logUpdate(QStringLiteral("下载尝试 #%1：%2").arg(index + 1).arg(url.toString()));
     QNetworkRequest request{url};
     // 同检查更新：GitHub 会 302 到带时效签名的对象存储。
     request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
@@ -211,6 +219,10 @@ void UpdateDownloader::onReplyFinished() {
     }
 
     if (!transportOk || (httpStatus != 0 && httpStatus != 200)) {
+        logUpdate(QStringLiteral("下载尝试失败：HTTP %1，%2（已收 %3 字节）")
+                      .arg(httpStatus)
+                      .arg(networkError)
+                      .arg(m_received));
         ++m_urlIndex;
         if (m_urlIndex < m_urls.size() && m_file) {
             // 镜像回退：清空已写内容，从下一个源重新下。
@@ -248,6 +260,8 @@ void UpdateDownloader::onReplyFinished() {
         return;
     }
     if (actual != m_expectedSha256) {
+        logUpdate(QStringLiteral("SHA-256 不匹配：期望 %1，实际 %2")
+                      .arg(m_expectedSha256, actual));
         failWith(QStringLiteral("下载内容校验失败（SHA-256 不匹配），文件已被删除。"));
         return;
     }
@@ -269,6 +283,10 @@ void UpdateDownloader::onReplyFinished() {
     result.filePath = finalPath;
     result.sha256 = actual;
     result.message = QStringLiteral("下载完成，校验通过。");
+    logUpdate(QStringLiteral("下载完成并校验通过：%1（%2 字节，sha256=%3）")
+                  .arg(finalPath)
+                  .arg(m_received)
+                  .arg(actual));
     emit finished(result);
 }
 
@@ -291,6 +309,7 @@ void UpdateDownloader::onTimeout() {
     m_running = false;
     DownloadResult result;
     result.message = QStringLiteral("下载超时：长时间没有收到数据。");
+    logUpdate(QStringLiteral("下载超时（%1 ms 无数据）").arg(kStallTimeoutMs));
     emit finished(result);
 }
 
@@ -305,6 +324,7 @@ void UpdateDownloader::cancel() {
 
     DownloadResult result;
     result.message = QStringLiteral("下载已取消。");
+    logUpdate(QStringLiteral("下载已取消（已收 %1 字节）").arg(m_received));
     emit finished(result);
 }
 
@@ -327,6 +347,7 @@ void UpdateDownloader::failWith(const QString& message) {
     abortCurrent();
     cleanupFile();
 
+    logUpdate(QStringLiteral("下载失败：%1").arg(message));
     DownloadResult result;
     result.message = message;
     emit finished(result);

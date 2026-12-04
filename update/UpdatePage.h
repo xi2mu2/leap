@@ -31,6 +31,8 @@ public:
 private slots:
     void onCheckClicked();
     void onOpenNotesClicked();
+    void onOpenLogClicked();
+    void onOpenNetdiskClicked();
     void onCheckResult(const UpdateCheckResult& result);
 
     void onDownloadClicked();
@@ -41,6 +43,7 @@ private slots:
 private:
     QWidget* buildVersionCard();
     QWidget* buildDownloadCard();
+    QWidget* buildNetdiskCard();
     QWidget* buildNotesCard();
 
     void applyResult(const UpdateCheckResult& result);
@@ -53,6 +56,8 @@ private:
     bool canDownload() const;
     // 下载按钮与进度区的可见性/文案，随状态一起刷新。
     void refreshDownloadAffordance();
+    // 网盘入口卡片的可见性/文案，随状态一起刷新。
+    void refreshNetdiskAffordance();
 
     leap::update::UpdateChecker* m_checker = nullptr;
     leap::update::UpdateDownloader* m_downloader = nullptr;
@@ -67,12 +72,20 @@ private:
 
     QPushButton* m_checkButton = nullptr;
     QPushButton* m_openNotesButton = nullptr;
+    QPushButton* m_openLogButton = nullptr;
 
     QWidget* m_downloadRow = nullptr;
     QPushButton* m_downloadButton = nullptr;
     QPushButton* m_cancelButton = nullptr;
     QProgressBar* m_progressBar = nullptr;
     QLabel* m_progressLabel = nullptr;
+
+    // 网盘手动下载入口（清单里的 netdisk 字段）。整块独立于自动下载：
+    // 网盘链接不是文件直链，只能交给浏览器打开，不能进下载器。
+    QWidget* m_netdiskRow = nullptr;
+    QLabel* m_netdiskUrlLabel = nullptr;
+    QLabel* m_netdiskPwdLabel = nullptr;
+    QPushButton* m_netdiskButton = nullptr;
 
     UpdateCheckResult m_lastResult;
     DownloadResult m_lastDownload;

@@ -149,16 +149,29 @@ rem 私钥只在本机 .release-key\ 下，且已在 .gitignore 里。没有私�
 rem 只生成不签名的清单并给出警告 —— 发布前必须补签名，否则新版本对
 rem 所有老客户端都只会提示「未验证签名，请手动下载」。
 echo [7/7] Generate and sign update manifest...
+rem 优先用 release\notes-v<版本>.md（同时也是 GitHub Release 的正文）；
+rem 没有就写一份占位说明，保证 manifest 的 notes 字段不为空。
+set "NOTES_SRC=%DIST_ROOT%\notes-v%APP_VERSION%.md"
 set "NOTES_FILE=%TEMP%\leap-release-notes-%RANDOM%.md"
-(
-    echo leap v%APP_VERSION%
-    echo.
-    echo 请在此处填写本次发布的改动说明（可用 Markdown 列表）。
-) > "%NOTES_FILE%"
+if exist "%NOTES_SRC%" (
+    copy /y "%NOTES_SRC%" "%NOTES_FILE%" >nul
+    echo Release notes: %NOTES_SRC%
+) else (
+    (
+        echo leap v%APP_VERSION%
+        echo.
+        echo 请在此处填写本次发布的改动说明（可用 Markdown 列表）。
+    ) > "%NOTES_FILE%"
+    echo Release notes: generated placeholder
+)
 
 set "INSTALLER_PATH=%DIST_ROOT%\leap-%APP_VERSION%-setup.exe"
 set "MANIFEST_ARGS=-Version %APP_VERSION% -OutFile "%DIST_ROOT%\latest.json" -Portable "%ZIP_PATH%" -NotesFile "%NOTES_FILE%""
 if exist "%INSTALLER_PATH%" set "MANIFEST_ARGS=%MANIFEST_ARGS% -Installer "%INSTALLER_PATH%""
+rem 网盘手动下载入口：release\netdisk-v<版本>.json，存在才写进清单的 netdisk 字段。
+rem 必须在签名前读入：签名覆盖 latest.json 的原始字节，生成后再改清单会让客户端验签一律失败。
+set "NETDISK_FILE=%DIST_ROOT%\netdisk-v%APP_VERSION%.json"
+if exist "%NETDISK_FILE%" set "MANIFEST_ARGS=%MANIFEST_ARGS% -NetdiskFile "%NETDISK_FILE%""
 
 powershell -NoProfile -ExecutionPolicy Bypass -File "%PROJECT_DIR%\tools\gen_manifest.ps1" %MANIFEST_ARGS%
 if errorlevel 1 (

@@ -16,6 +16,14 @@ struct UpdateAsset {
     QString sha256;        // 小写十六进制；空表示清单未提供（P2 会拒绝无校验的下载）
 };
 
+// 网盘分享入口。只用于展示和手动打开浏览器，**不能**放进 UpdateAsset::mirrors ——
+// 网盘分享页返回的是 HTML，不是文件字节，下载器拿它当镜像会 SHA-256 校验失败，
+// 反而把正常下载链路带坏。
+struct UpdateNetdisk {
+    QString url;  // 分享页地址，例如 https://pan.baidu.com/s/1xxxx
+    QString pwd;  // 提取码；网盘链接若自带 ?pwd= 参数，这里可以留空
+};
+
 // 一份「检查更新」的结果清单，对应发布流程里生成的 latest.json。
 //
 // schema 固定为 1，字段：
@@ -28,6 +36,10 @@ struct UpdateAsset {
 //     "minSupportedVersion": "2.14.0",
 //     "notes": "## ...",
 //     "releaseUrl": "https://.../releases/tag/v2.17.4",
+//     "netdisk": {
+//       "url": "https://pan.baidu.com/s/1xxxx",  // 可选，手动下载入口
+//       "pwd": "abcd"                            // 可选，提取码
+//     },
 //     "assets": {
 //       "portable": { "url": "...", "mirrors": [], "size": 24216873, "sha256": "..." },
 //       "installer": { "url": "...", "mirrors": [], "size": 19474819, "sha256": "..." }
@@ -46,7 +58,11 @@ struct UpdateManifest {
     QString minSupportedVersion;
     QString notes;
     QString releaseUrl;
+    UpdateNetdisk netdisk;          // 可选的网盘手动下载入口；清单没写则 url 为空
     QVector<UpdateAsset> assets;
+
+    // 清单里是否带可用的网盘入口。
+    bool hasNetdisk() const { return !netdisk.url.trimmed().isEmpty(); }
 
     // 清单的原始字节。验签必须针对"服务器发来的那串字节"，
     // 而不是重新序列化一份 —— 任何字段顺序、空格、编码差异都会让签名对不上。

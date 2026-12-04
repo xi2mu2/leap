@@ -79,6 +79,51 @@ build_release.bat
 首次发布前用 `tools/gen_signing_key.ps1` 生成一次即可，之后 `build_release.bat` 自动签名。
 换密钥会让所有已安装的旧版本无法自动更新，因此务必离线备份该目录。
 
+### 发布新版本：完整步骤
+
+1. 改 [VERSION.txt](VERSION.txt) 为新版本号（唯一版本来源，其余地方自动生成）。
+2. 写 `release/notes-v<版本>.md` 作为更新说明（同时是 GitHub Release 正文）。
+3. 跑 `build_release.bat`。它会构建、打包、生成并签名 `release/latest.json`。
+4. （可选）要提供网盘手动下载入口：上一步的 `release/leap-<版本>-setup.exe` 已经出来了，
+   先把它传到网盘拿到分享链接，写 `release/netdisk-v<版本>.json`，格式见
+   [docs/netdisk.example.json](docs/netdisk.example.json)，然后只重跑清单：
+
+   ```
+   tools\make_manifest.bat
+   ```
+
+   它**不重新构建**任何二进制，只重新生成并签名 `release/latest.json`，把网盘字段补进去。
+5. 上传到 GitHub：`$env:GH_TOKEN="<token>"; .\release_upload.ps1`
+   （脚本会一并上传 zip、setup.exe、latest.json、latest.json.sig 四个附件；
+   如果该 Release 已存在且要覆盖，加 `-Force`）。
+
+> **为什么网盘信息在第 4 步而不是第 3 步之前**：真正的约束是「网盘链接必须写进**签名之前**的清单」，
+> 不是「必须写进**构建之前**的清单」。签名只覆盖 `latest.json` 的字节，不碰 exe/zip，
+> 所以产物不变时可以随时重跑 `tools\make_manifest.bat` 补写并重签，结果与构建时一次生成完全等价
+> （同版本重跑会沿用原 `releasedAt`，清单字节可复现）。
+> 而网盘分享链接必须先有安装包、上传后才能拿到，因此它天然晚于构建。
+> **不要用文本编辑器直接改 `latest.json`** —— 改完签名就失效，所有客户端都会拒绝更新。
+
+### 网盘下载入口
+
+国内网络或公司代理访问不了 GitHub 时，可以给用户一个网盘兜底入口：
+
+- 写 `release/netdisk-v<版本>.json`：`{"url": "分享链接", "pwd": "提取码"}`；
+- 跑 `tools\make_manifest.bat`：把它读进清单的 `netdisk` 字段，**然后才签名**（不需要重新构建）；
+- 客户端检查到新版本时，更新页会多出一张「网盘下载」卡片，显示链接与提取码，
+  「打开网盘链接」用浏览器打开分享页，提取码需用户手动输入。
+
+两点必须清楚：网盘链接**不进** `assets.mirrors`（分享页返回 HTML，下载器当镜像会校验失败），
+以及**签名之后再手工改 `latest.json` 会让所有客户端验签失败** —— 要改就重跑
+`tools\make_manifest.bat` 重新生成并重签，不要用文本编辑器改。
+清单里没有 `netdisk` 字段时，客户端不显示这张卡片，行为与以前完全一致。
+
+### 联网更新的日志
+
+检查与下载的每一步都会写到 `%APPDATA%\刘羽林\leap\logs\update.log`（设置 → 更新 → 「打开日志」可直接打开）。
+界面上出现「检查失败」时，先看这个文件：里面有每个源的请求、HTTP 状态码、验签结论与失败原因。
+日志超过 512 KB 会滚动一代（`update.log.1`），不记录任何账号或文件内容。
+
 
 ## 插件开发
 

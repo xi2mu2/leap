@@ -29,6 +29,19 @@ bool readBool(const QJsonObject& object, const QString& key) {
     return value.isBool() ? value.toBool() : false;
 }
 
+// 网盘手动下载入口：可选字段，缺失或类型不对就整块留空（宽容解析）。
+UpdateNetdisk readNetdisk(const QJsonObject& object) {
+    UpdateNetdisk netdisk;
+    const QJsonValue value = object.value(QStringLiteral("netdisk"));
+    if (!value.isObject()) {
+        return netdisk;
+    }
+    const QJsonObject sub = value.toObject();
+    netdisk.url = readString(sub, QStringLiteral("url"));
+    netdisk.pwd = readString(sub, QStringLiteral("pwd"));
+    return netdisk;
+}
+
 QDateTime readDateTime(const QJsonObject& object, const QString& key) {
     const QString text = readString(object, key);
     if (text.isEmpty()) {
@@ -118,6 +131,7 @@ UpdateManifest UpdateManifest::parse(const QByteArray& json, QString* error) {
         normalizeVersion(readString(root, QStringLiteral("minSupportedVersion")));
     manifest.notes = readString(root, QStringLiteral("notes"));
     manifest.releaseUrl = readString(root, QStringLiteral("releaseUrl"));
+    manifest.netdisk = readNetdisk(root);
     manifest.assets = readAssets(root.value(QStringLiteral("assets")));
 
     if (manifest.displayVersion.isEmpty() && !manifest.version.isEmpty()) {

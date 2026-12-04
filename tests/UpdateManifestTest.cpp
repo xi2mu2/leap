@@ -164,6 +164,51 @@ static int run() {
     CHECK(empty.findAsset(QStringLiteral("installer")) == nullptr);
     CHECK(empty.findAsset(QStringLiteral("portable")) == nullptr);
 
+    // ---- 8. 网盘入口：可选字段，有则解析，无则整块留空 ----
+    //
+    // 这是国内用户的开加速器替代路径，属于清单里的「展示用」字段：只用来
+    // 拼界面上的链接和提取码，绝不进 UpdateAsset::mirrors（分享页返回 HTML，
+    // 下载器当镜像会 SHA-256 校验失败）。
+    CHECK(!empty.hasNetdisk());
+    CHECK(empty.netdisk.url.isEmpty());
+    CHECK(empty.netdisk.pwd.isEmpty());
+
+    const char* const kWithNetdisk = R"({
+        "schema": 1, "version": "2.18.0", "channel": "stable",
+        "netdisk": { "url": "https://pan.baidu.com/s/1AbCdEf", "pwd": "x7k2" },
+        "assets": { "installer": { "url": "https://example.com/leap-setup.exe",
+                                   "size": 10, "sha256": "aa" } }
+    })";
+    UpdateManifest withNetdisk = UpdateManifest::parse(QByteArray(kWithNetdisk), &error);
+    CHECK(withNetdisk.isValid());
+    CHECK(withNetdisk.hasNetdisk());
+    CHECK(withNetdisk.netdisk.url == QLatin1String("https://pan.baidu.com/s/1AbCdEf"));
+    CHECK(withNetdisk.netdisk.pwd == QLatin1String("x7k2"));
+    // 网盘地址不能混进资产列表：否则下载器会把它当镜像去下 HTML。
+    CHECK(withNetdisk.assets.size() == 1);
+    CHECK(!withNetdisk.assets.first().url.contains(QLatin1String("pan.baidu.com")));
+    for (const auto& asset : withNetdisk.assets) {
+        for (const QString& mirror : asset.mirrors) {
+            CHECK(!mirror.contains(QLatin1String("pan.baidu.com")));
+        }
+    }
+
+    // 只有链接没有提取码也要能用（有些网盘把 pwd 写在链接里）。
+    const char* const kNetdiskNoPwd = R"({
+        "version": "2.18.0",
+        "netdisk": { "url": "https://pan.baidu.com/s/1NoPwd?pwd=auto" }
+    })";
+    UpdateManifest noPwd = UpdateManifest::parse(QByteArray(kNetdiskNoPwd), &error);
+    CHECK(noPwd.isValid());
+    CHECK(noPwd.hasNetdisk());
+    CHECK(noPwd.netdisk.pwd.isEmpty());
+
+    // netdisk 是半个错误类型（字符串 / 数组）时不能崩，也不能把 url 猜出来。
+    const char* const kBadNetdisk = R"({ "version": "2.18.0", "netdisk": "https://x" })";
+    UpdateManifest badNetdisk = UpdateManifest::parse(QByteArray(kBadNetdisk), &error);
+    CHECK(badNetdisk.isValid());
+    CHECK(!badNetdisk.hasNetdisk());
+
     qInfo() << "update manifest tests passed";
     return 0;
 }

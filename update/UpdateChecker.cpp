@@ -1,6 +1,7 @@
 #include "update/UpdateChecker.h"
 
 #include "update/ManifestSignature.h"
+#include "update/UpdateLog.h"
 #include "update/VersionCompare.h"
 
 #include <QNetworkAccessManager>
@@ -141,6 +142,10 @@ void UpdateChecker::check(const QString& currentVersion) {
     m_pendingManifest = UpdateManifest();
     m_pendingSource.clear();
 
+    logUpdate(QStringLiteral("== 开始检查更新，当前版本 v%1，共 %2 个源")
+                  .arg(normalizeVersion(currentVersion))
+                  .arg(m_sources.size()));
+
     if (m_sources.isEmpty()) {
         finishWith(UpdateCheckResult{UpdateStatus::Failed,
                                      QStringLiteral("没有配置任何更新源。"), false,
@@ -159,12 +164,17 @@ void UpdateChecker::startNext(const QString& currentVersion) {
         const QString message = m_lastNetworkError.message.isEmpty()
                                     ? QStringLiteral("所有更新源都不可用，请稍后重试。")
                                     : m_lastNetworkError.message;
+        logUpdate(QStringLiteral("所有源已试完，最终判定：%1（%2）")
+                      .arg(status == UpdateStatus::Offline ? QStringLiteral("Offline")
+                                                           : QStringLiteral("Failed"),
+                           message));
         finishWith(UpdateCheckResult{status, message, false, UpdateManifest(), QString()});
         return;
     }
 
     const QString url = m_sources.at(m_attempt);
     ++m_attempt;
+    logUpdate(QStringLiteral("请求源 #%1：%2").arg(m_attempt).arg(url));
 
     QNetworkRequest request{QUrl(url)};
     // GitHub 会把 release 地址 302 到带时效签名的下载域，必须跟随重定向；
@@ -210,6 +220,8 @@ void UpdateChecker::onTimeout() {
     // 用户有新版本，但不允许自动下载安装。
     if (m_fetchingSignature) {
         m_fetchingSignature = false;
+        logUpdate(QStringLiteral("获取签名超时（%1 ms），降级为未验签")
+                      .arg(kRequestTimeoutMs));
         const UpdateCheckDecision decision = decide(m_currentVersion, m_pendingManifest);
         UpdateCheckResult result{decision.status, decision.message, true, m_pendingManifest,
                                  m_pendingManifest.version};
@@ -220,6 +232,7 @@ void UpdateChecker::onTimeout() {
         return;
     }
 
+    logUpdate(QStringLiteral("请求超时（%1 ms），换下一个源").arg(kRequestTimeoutMs));
     m_lastNetworkError = UpdateNetworkError{UpdateStatus::Offline,
                                            QStringLiteral("连接更新服务器超时。")};
     m_sawNetworkError = true;
@@ -241,6 +254,10 @@ void UpdateChecker::onReplyFinished() {
     const QByteArray body = reply->readAll();
     if (networkError != QNetworkReply::NoError) {
         const UpdateNetworkError described = describeNetworkError(networkError, reply->errorString());
+        logUpdate(QStringLiteral("网络错误（源 #%1）：%2 → %3")
+                      .arg(m_attempt)
+                      .arg(static_cast<int>(networkError))
+                      .arg(described.message));
         m_lastNetworkError = described;
         if (described.status == UpdateStatus::Offline) {
             m_sawNetworkError = true;
@@ -251,6 +268,7 @@ void UpdateChecker::onReplyFinished() {
     }
 
     if (httpStatus != 200) {
+        logUpdate(QStringLiteral("HTTP %1（源 #%2），换下一个源").arg(httpStatus).arg(m_attempt));
         m_lastNetworkError = {UpdateStatus::Failed,
                               QStringLiteral("更新服务器返回 HTTP %1。").arg(httpStatus)};
         reply->deleteLater();
@@ -266,6 +284,7 @@ void UpdateChecker::onReplyFinished() {
         manifest = UpdateManifest::parseGitHubRelease(body, &error);
     }
     if (!manifest.isValid()) {
+        logUpdate(QStringLiteral("清单解析失败：%1").arg(error));
         m_lastNetworkError = {UpdateStatus::Failed,
                               error.isEmpty() ? QStringLiteral("更新清单内容无法识别。") : error};
         reply->deleteLater();
@@ -274,6 +293,11 @@ void UpdateChecker::onReplyFinished() {
     }
 
     reply->deleteLater();
+
+    logUpdate(QStringLiteral("清单解析成功：version=%1，assets=%2，字节=%3")
+                  .arg(manifest.version)
+                  .arg(manifest.assets.size())
+                  .arg(manifest.rawBytes.size()));
 
     m_pendingManifest = manifest;
     // m_attempt 在 startNext 里已经自增过，取回来才是这次真正用的源。
@@ -293,6 +317,7 @@ void UpdateChecker::resolveTrustThenFinish(const QString& usedSource) {
     const bool isGitHubApi = usedSource.contains(QStringLiteral("api.github.com"));
 
     if (isGitHubApi) {
+        logUpdate(QStringLiteral("清单来自 GitHub API，无法验签 → Unverified"));
         const UpdateCheckDecision decision = decide(m_currentVersion, m_pendingManifest);
         UpdateCheckResult result{decision.status, decision.message, true, m_pendingManifest,
                                  m_pendingManifest.version};
@@ -305,6 +330,7 @@ void UpdateChecker::resolveTrustThenFinish(const QString& usedSource) {
     }
 
     if (m_pendingManifest.rawBytes.isEmpty()) {
+        logUpdate(QStringLiteral("清单缺少原始字节，无法验签 → Unverified"));
         const UpdateCheckDecision decision = decide(m_currentVersion, m_pendingManifest);
         UpdateCheckResult result{decision.status, decision.message, true, m_pendingManifest,
                                  m_pendingManifest.version};
@@ -315,6 +341,7 @@ void UpdateChecker::resolveTrustThenFinish(const QString& usedSource) {
     }
 
     const QUrl signatureUrl(usedSource + QStringLiteral(".sig"));
+    logUpdate(QStringLiteral("取签名：%1").arg(signatureUrl.toString()));
     QNetworkRequest request{signatureUrl};
     request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
                          QNetworkRequest::NoLessSafeRedirectPolicy);
@@ -348,6 +375,9 @@ void UpdateChecker::onSignatureFinished() {
     if (!transportOk) {
         // 拿不到签名不等于清单是假的 —— 可能只是还没发布 .sig。
         // 但不能据此自动更新，降级为"只提示"。
+        logUpdate(QStringLiteral("取签名失败（HTTP %1，错误 %2）→ Unverified")
+                      .arg(httpStatus)
+                      .arg(static_cast<int>(reply->error())));
         result.trust = ManifestTrust::Unverified;
         result.trustMessage = QStringLiteral(
             "没有取到清单签名（服务器未提供或网络失败），无法确认来源。"
@@ -359,11 +389,13 @@ void UpdateChecker::onSignatureFinished() {
     const SignatureVerdict verdict =
         verifyManifestSignature(m_pendingManifest.rawBytes, signature);
     if (verdict.ok) {
+        logUpdate(QStringLiteral("验签通过 → Verified"));
         result.trust = ManifestTrust::Verified;
         result.trustMessage = QStringLiteral("更新清单签名有效，来源可信。");
     } else {
         // 签名对不上是最严重的情况：清单在传输中被改过，或者服务器被换了。
         // 即使版本号看起来正常也必须拒绝自动更新。
+        logUpdate(QStringLiteral("验签失败 → BadSignature：%1").arg(verdict.message));
         result.status = UpdateStatus::Failed;
         result.message = QStringLiteral("更新清单签名校验失败：%1").arg(verdict.message);
         result.trust = ManifestTrust::BadSignature;
@@ -375,6 +407,12 @@ void UpdateChecker::onSignatureFinished() {
 void UpdateChecker::finishWith(const UpdateCheckResult& result) {
     m_checking = false;
     m_timeout->stop();
+    logUpdate(QStringLiteral("检查结束：status=%1，trust=%2，latest=%3，message=%4")
+                  .arg(static_cast<int>(result.status))
+                  .arg(QLatin1String(trustLabel(result.trust)))
+                  .arg(result.latestVersion.isEmpty() ? QStringLiteral("-")
+                                                      : result.latestVersion)
+                  .arg(result.message));
     emit resultReady(result);
 }
 

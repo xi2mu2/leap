@@ -4,6 +4,7 @@
 #include <QDateTime>
 #include <QDesktopServices>
 #include <QDir>
+#include <QFileInfo>
 #include <QFrame>
 #include <QGridLayout>
 #include <QHBoxLayout>
@@ -18,6 +19,7 @@
 #include <QVBoxLayout>
 
 #include "LeapVersion.h"
+#include "update/UpdateLog.h"
 
 namespace leap::update {
 
@@ -52,6 +54,9 @@ UpdatePage::UpdatePage(QWidget* parent)
     // ---- 下载卡片（只在有可安装的新版本时显示）----
     root->addWidget(buildDownloadCard());
 
+    // ---- 网盘手动下载入口（清单带 netdisk 字段时才显示）----
+    root->addWidget(buildNetdiskCard());
+
     // ---- 更新说明卡片 ----
     root->addWidget(buildNotesCard());
 
@@ -70,6 +75,18 @@ UpdatePage::UpdatePage(QWidget* parent)
     m_openNotesButton->setCursor(Qt::PointingHandCursor);
     buttonsRow->addWidget(m_openNotesButton);
 
+    // 检查更新失败时界面上只有一句话，排查全靠这份日志。
+    // 按钮常驻可点，用户不必先知道日志路径。
+    m_openLogButton = new QPushButton(QStringLiteral("打开日志"), this);
+    m_openLogButton->setObjectName(QStringLiteral("openLogButton"));
+    m_openLogButton->setCursor(Qt::PointingHandCursor);
+    m_openLogButton->setToolTip(updateLogFilePath());
+    buttonsRow->addWidget(m_openLogButton);
+
+    connect(m_checkButton, &QPushButton::clicked, this, &UpdatePage::onCheckClicked);
+    connect(m_openNotesButton, &QPushButton::clicked, this, &UpdatePage::onOpenNotesClicked);
+    connect(m_openLogButton, &QPushButton::clicked, this, &UpdatePage::onOpenLogClicked);
+
     buttonsRow->addStretch(1);
     root->addLayout(buttonsRow);
 
@@ -82,10 +99,9 @@ UpdatePage::UpdatePage(QWidget* parent)
     connect(m_downloader, &UpdateDownloader::progress, this, &UpdatePage::onDownloadProgress);
     connect(m_downloader, &UpdateDownloader::finished, this, &UpdatePage::onDownloadFinished);
 
-    connect(m_checkButton, &QPushButton::clicked, this, &UpdatePage::onCheckClicked);
-    connect(m_openNotesButton, &QPushButton::clicked, this, &UpdatePage::onOpenNotesClicked);
     connect(m_downloadButton, &QPushButton::clicked, this, &UpdatePage::onDownloadClicked);
     connect(m_cancelButton, &QPushButton::clicked, this, &UpdatePage::onCancelDownloadClicked);
+    connect(m_netdiskButton, &QPushButton::clicked, this, &UpdatePage::onOpenNetdiskClicked);
 
     refreshLocalState();
     setButtonsEnabled(false);
@@ -212,6 +228,73 @@ QWidget* UpdatePage::buildDownloadCard() {
     return m_downloadRow;
 }
 
+// 网盘手动下载入口。只做展示 + 打开浏览器，不参与下载器。
+//
+// 为什么不塞进 UpdateAsset::mirrors：网盘分享页返回的是 HTML 页面而非文件字节，
+// 下载器拿它当镜像会先"下"到一个 HTML，然后 SHA-256 校验必然失败。而且分享链接
+// 需要登录态和时效签名，程序自己解析不了，所以这里只负责把链接和提取码摆出来。
+QWidget* UpdatePage::buildNetdiskCard() {
+    m_netdiskRow = new QFrame(this);
+    m_netdiskRow->setObjectName(QStringLiteral("groupCard"));
+    auto* outer = new QVBoxLayout(m_netdiskRow);
+    outer->setContentsMargins(18, 16, 18, 18);
+    outer->setSpacing(12);
+
+    auto* title = new QLabel(QStringLiteral("网盘下载"), m_netdiskRow);
+    title->setObjectName(QStringLiteral("groupTitle"));
+    outer->addWidget(title);
+
+    auto* grid = new QGridLayout;
+    grid->setContentsMargins(0, 0, 0, 0);
+    grid->setHorizontalSpacing(12);
+    grid->setVerticalSpacing(8);
+    grid->setColumnMinimumWidth(0, 78);
+    grid->setColumnStretch(1, 1);
+
+    auto* urlName = new QLabel(QStringLiteral("链接"), m_netdiskRow);
+    urlName->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    grid->addWidget(urlName, 0, 0);
+    m_netdiskUrlLabel = new QLabel(m_netdiskRow);
+    m_netdiskUrlLabel->setObjectName(QStringLiteral("hintLabel"));
+    m_netdiskUrlLabel->setWordWrap(true);
+    m_netdiskUrlLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    grid->addWidget(m_netdiskUrlLabel, 0, 1);
+
+    auto* pwdName = new QLabel(QStringLiteral("提取码"), m_netdiskRow);
+    pwdName->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    grid->addWidget(pwdName, 1, 0);
+    m_netdiskPwdLabel = new QLabel(m_netdiskRow);
+    m_netdiskPwdLabel->setObjectName(QStringLiteral("hintLabel"));
+    // 提取码要能一键复制，否则用户得手抄一串大小写混合的字符。
+    m_netdiskPwdLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    grid->addWidget(m_netdiskPwdLabel, 1, 1);
+
+    outer->addLayout(grid);
+
+    auto* row = new QHBoxLayout;
+    row->setContentsMargins(0, 0, 0, 0);
+    row->setSpacing(10);
+    m_netdiskButton = new QPushButton(QStringLiteral("打开网盘链接"), m_netdiskRow);
+    m_netdiskButton->setObjectName(QStringLiteral("openNetdiskButton"));
+    m_netdiskButton->setCursor(Qt::PointingHandCursor);
+    m_netdiskButton->setToolTip(QStringLiteral("用默认浏览器打开分享页，提取码需要手动输入"));
+    row->addWidget(m_netdiskButton);
+    row->addStretch(1);
+    outer->addLayout(row);
+
+    auto* note = new QLabel(
+        QStringLiteral("浏览器打开后请手动输入提取码。网盘提供的是安装包本体，"
+                       "下载完可用「查看更新说明」旁的发布页核对，程序不会从这里自动安装。"),
+        m_netdiskRow);
+    note->setObjectName(QStringLiteral("hintLabel"));
+    note->setWordWrap(true);
+    outer->addWidget(note);
+
+    m_netdiskRow->setMaximumWidth(460);
+    m_netdiskRow->setVisible(false);
+    return m_netdiskRow;
+}
+
 QWidget* UpdatePage::buildNotesCard() {
     auto* card = new QFrame(this);
     card->setObjectName(QStringLiteral("groupCard"));
@@ -239,6 +322,16 @@ QWidget* UpdatePage::buildNotesCard() {
 
 void UpdatePage::refreshLocalState() {
     m_lastCheckedLabel->setText(lastCheckedText());
+
+    // 上次检查时看到的「最新版本」也要恢复，否则重开设置窗口会出现
+    //「上次检查 2026-12-01 10:53 检查」+「最新版本 —」这种自相矛盾的组合：
+    // 时间说明检查过，版本号却是空的。写入点在 applyResult()，这里是唯一读取点。
+    QSettings settings;
+    const QString latest =
+        settings.value(QLatin1String(kKeyLastLatestVersion)).toString().trimmed();
+    if (!latest.isEmpty()) {
+        m_latestVersionLabel->setText(latest);
+    }
 }
 
 void UpdatePage::onCheckClicked() {
@@ -255,6 +348,8 @@ void UpdatePage::onCheckClicked() {
     m_statusLabel->setStyleSheet(QStringLiteral("color: #2f6fd0;"));
     setButtonsEnabled(true);
 
+    logUpdate(QStringLiteral("用户点击了「检查更新」（当前版本 v%1）")
+                  .arg(QStringLiteral(LEAP_VERSION_STRING)));
     m_checker->check(QStringLiteral(LEAP_VERSION_STRING));
 }
 
@@ -264,6 +359,40 @@ void UpdatePage::onOpenNotesClicked() {
         url = kDefaultReleaseUrl;
     }
     QDesktopServices::openUrl(QUrl(url));
+}
+
+void UpdatePage::onOpenNetdiskClicked() {
+    const QString url = m_lastResult.manifest.netdisk.url.trimmed();
+    if (url.isEmpty()) {
+        return;
+    }
+    logUpdate(QStringLiteral("用户在网盘入口打开了链接：%1").arg(url));
+    if (!QDesktopServices::openUrl(QUrl(url))) {
+        QMessageBox::information(
+            this, QStringLiteral("打开链接失败"),
+            QStringLiteral("无法用默认浏览器打开这个链接，请手动复制：\n%1").arg(url));
+    }
+}
+
+void UpdatePage::onOpenLogClicked() {
+    const QString path = updateLogFilePath();
+    if (path.isEmpty()) {
+        QMessageBox::information(this, QStringLiteral("更新日志"),
+                                 QStringLiteral("无法确定日志文件的位置。"));
+        return;
+    }
+    // 日志可能还没生成（一次都没检查过）。这时打开目录而不是直接打开文件，
+    // 否则系统会弹「找不到文件」。目录也可能还不存在，一并建出来。
+    const QFileInfo info(path);
+    if (!info.exists()) {
+        QDir().mkpath(info.absolutePath());
+    }
+    const QString target = info.exists() ? path : info.absolutePath();
+    if (!QDesktopServices::openUrl(QUrl::fromLocalFile(target))) {
+        QMessageBox::information(
+            this, QStringLiteral("更新日志"),
+            QStringLiteral("无法自动打开，请手动打开这个文件：\n%1").arg(path));
+    }
 }
 
 void UpdatePage::onCheckResult(const UpdateCheckResult& result) {
@@ -303,6 +432,34 @@ void UpdatePage::refreshDownloadAffordance() {
     m_downloadButton->setVisible(!downloading && !m_lastDownload.ok);
     m_downloadButton->setEnabled(canStart);
     m_cancelButton->setVisible(downloading);
+}
+
+// 网盘入口只在「确实有更新版本」且清单里写了 netdisk.url 时露出来。
+//
+// 刻意不要求 trust == Verified：网盘链接的作用就是给"签名的自动下载走不通"
+// 的用户兜底（国内网络、公司代理等）。但清单本身仍是验过签的 —— 如果签名无效
+// 或没验过，NetdiskTrust 会挡住，见下面 hide 分支。
+void UpdatePage::refreshNetdiskAffordance() {
+    const UpdateManifest& manifest = m_lastResult.manifest;
+    const bool hasUpdate = m_lastResult.status == UpdateStatus::UpdateAvailable;
+    const bool signatureOk = m_lastResult.trust == ManifestTrust::Verified;
+    const bool show = hasUpdate && signatureOk && manifest.hasNetdisk();
+
+    m_netdiskRow->setVisible(show);
+    if (!show) {
+        return;
+    }
+
+    const QString url = manifest.netdisk.url.trimmed();
+    m_netdiskUrlLabel->setText(url);
+    m_netdiskButton->setEnabled(true);
+
+    const QString pwd = manifest.netdisk.pwd.trimmed();
+    if (pwd.isEmpty()) {
+        m_netdiskPwdLabel->setText(QStringLiteral("链接里已包含，无需另外输入"));
+    } else {
+        m_netdiskPwdLabel->setText(pwd);
+    }
 }
 
 void UpdatePage::onDownloadClicked() {
@@ -388,6 +545,7 @@ void UpdatePage::applyResult(const UpdateCheckResult& result) {
         // 留着「下载并校验」按钮会让人点到旧版本的包。
         m_lastDownload = DownloadResult();
         m_downloadRow->setVisible(false);
+        m_netdiskRow->setVisible(false);
         setButtonsEnabled(true);
         return;
     }
@@ -455,6 +613,7 @@ void UpdatePage::applyResult(const UpdateCheckResult& result) {
 
     m_lastDownload = DownloadResult();
     refreshDownloadAffordance();
+    refreshNetdiskAffordance();
 }
 
 QString UpdatePage::statusText(UpdateStatus status, const QString& detail) const {
