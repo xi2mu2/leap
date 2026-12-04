@@ -12,6 +12,7 @@ class QGraphicsScene;
 class QPushButton;
 class MindMapNode;
 class MindMapMiniMap;
+class MindMapSummaryItem;
 class QGraphicsRectItem;
 class QParallelAnimationGroup;
 
@@ -52,6 +53,12 @@ public:
     void fitToWindow();
     // 清理场景前释放所有交互态，避免鼠标事件继续持有已删除节点指针。
     void resetForSceneChange();
+    // 某个节点即将被销毁时调用：把这个节点从视图的所有交互态里摘掉。
+    // 概要功能引入了几条「视图 -> 图元」的反向裸指针（作用框边界拖拽、作用框悬停），
+    // 撤销/删除/清场景都可能把节点连同作用框一起销毁，必须在这里统一失联。
+    void forgetNode(MindMapNode* node);
+    // 某个作用框图元即将被销毁时调用（场景批量 clear 时用）。
+    void forgetSummaryItem(MindMapSummaryItem* item);
     int selectedNodeCount() const;
     void clearNodeSelection(MindMapNode* exceptNode = nullptr);
     QVector<MindMapNode*> selectedNodes() const;
@@ -135,6 +142,31 @@ private:
     void pasteMultiClipboardTo(MindMapNode* targetNode);
     MindMapNode* firstSelectedNode() const;
     void deleteSelectedNodes();
+
+    // ===== 概要节点 =====
+
+public:
+    // 当前选中状态是否允许创建一个新的概要节点。
+    // 判据：选中根的父节点互不相同、含概要节点、或有区间完全相同的已有概要时返回 false。
+    bool canCreateSummary() const;
+    // 按当前选中状态创建概要节点（内部会做同样的校验，失败时返回 nullptr）。
+    MindMapNode* createSummaryFromSelection();
+
+private:
+    // 把 sceneY 落到父节点某个兄弟节点的下标上（用于拖动作用框上下边）。
+    int summaryBoundaryIndexAt(MindMapNode* parent, qreal sceneY) const;
+    // 拖动作用框上下边时的实时刷新（只重算这条概要的几何，不触发整树重排）。
+    void updateSummaryBoundaryDrag(const QPointF& scenePos);
+    void cancelSummaryBoundaryDrag();
+
+    MindMapNode* m_summaryBoundaryNode = nullptr;
+    int m_summaryBoundaryEdge = 0;  // 0=无，1=上边，2=下边
+    int m_summaryBoundaryStartFirst = -1;
+    int m_summaryBoundaryStartLast = -1;
+    // 鼠标当前悬浮其边界的作用框（用来把作用框显示成虚线）。
+    MindMapSummaryItem* m_hoveredCoverItem = nullptr;
+    void updateSummaryCoverHover(const QPoint& viewportPos);
+
     void resetStateForSceneChange();
     void updateMiniMapGeometry();
     void showMiniMapForViewportChange();

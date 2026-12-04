@@ -399,7 +399,7 @@ void StylePreviewWidget::setStyles(const MindMapLevelStyles& styles) {
 }
 
 void StylePreviewWidget::setActiveLevel(int level) {
-    const int clamped = qBound(0, level, 2);
+    const int clamped = qBound(0, level, 3);
     if (m_activeLevel == clamped) return;
     m_activeLevel = clamped;
     update();
@@ -456,10 +456,14 @@ void StylePreviewWidget::paintLevelPreview(QPainter* painter) {
     const QString rootText = QStringLiteral("中心主题");
     const QString childText = QStringLiteral("子节点：多行文本用于观察行距与对齐效果");
     const QString deeperText = QStringLiteral("更深层节点");
+    const QString summaryText = QStringLiteral("概要");
 
     const qreal rootWidth = availWidth;
     const qreal childWidth = qMax<qreal>(100.0, availWidth - 36.0);
-    const qreal deeperWidth = qMax<qreal>(90.0, availWidth - 66.0);
+    // 右侧要给概要节点留位置：它是挂在某一级节点旁边的独立样式，不参与层级递进。
+    const qreal summaryWidth = 62.0;
+    const qreal summaryGap = 30.0;
+    const qreal deeperWidth = qMax<qreal>(70.0, availWidth - 66.0 - summaryWidth - summaryGap);
 
     const qreal rootTextHeight = measureTextHeight(
         rootText, m_styles.root.font(), rootWidth - 2 * kMarginH, m_styles.root.lineSpacing);
@@ -467,10 +471,13 @@ void StylePreviewWidget::paintLevelPreview(QPainter* painter) {
         childText, m_styles.firstChild.font(), childWidth - 2 * kMarginH, m_styles.firstChild.lineSpacing);
     const qreal deeperTextHeight = measureTextHeight(
         deeperText, m_styles.deeper.font(), deeperWidth - 2 * kMarginH, m_styles.deeper.lineSpacing);
+    const qreal summaryTextHeight = measureTextHeight(
+        summaryText, m_styles.summary.font(), summaryWidth - 2 * kMarginH, m_styles.summary.lineSpacing);
 
     const qreal rootHeight = qMax(rootTextHeight + 2 * kMarginV + 4.0, 46.0);
     const qreal childHeight = qMax(childTextHeight + 2 * kMarginV + 4.0, 42.0);
     const qreal deeperHeight = qMax(deeperTextHeight + 2 * kMarginV + 4.0, 36.0);
+    const qreal summaryHeight = qMax(summaryTextHeight + 2 * kMarginV + 4.0, 28.0);
 
     const qreal totalHeight = rootHeight + gap + childHeight + gap + deeperHeight;
     qreal top = (height() - totalHeight) / 2.0;
@@ -479,6 +486,10 @@ void StylePreviewWidget::paintLevelPreview(QPainter* painter) {
     const QRectF rootRect(pad, top, rootWidth, rootHeight);
     const QRectF childRect(pad + 36.0, rootRect.bottom() + gap, childWidth, childHeight);
     const QRectF deeperRect(pad + 66.0, childRect.bottom() + gap, deeperWidth, deeperHeight);
+    // 概要节点贴在更深层节点的右侧，靠一条折线引过去，和画布上的观感一致。
+    const QRectF summaryRect(deeperRect.right() + summaryGap,
+                             deeperRect.center().y() - summaryHeight / 2.0,
+                             summaryWidth, summaryHeight);
 
     // 连接线先画，节点随后覆盖在线上，形成真实导图的折线观感。
     QPen connectorPen(m_connector);
@@ -492,18 +503,24 @@ void StylePreviewWidget::paintLevelPreview(QPainter* painter) {
                      QPointF(childRect.left(), childRect.center().y()));
     painter->drawLine(QPointF(spineX, deeperRect.center().y()),
                      QPointF(deeperRect.left(), deeperRect.center().y()));
+    // 概要引线：从更深层节点右侧拉一段，再把概要框接上去。
+    painter->drawLine(QPointF(deeperRect.right(), deeperRect.center().y()),
+                     QPointF(summaryRect.left(), summaryRect.center().y()));
 
     drawNodeShape(painter, rootRect, m_styles.root);
     drawNodeShape(painter, childRect, m_styles.firstChild);
     drawNodeShape(painter, deeperRect, m_styles.deeper);
+    drawNodeShape(painter, summaryRect, m_styles.summary);
 
     drawNodeText(painter, rootRect, m_styles.root, rootText);
     drawNodeText(painter, childRect, m_styles.firstChild, childText);
     drawNodeText(painter, deeperRect, m_styles.deeper, deeperText);
+    drawNodeText(painter, summaryRect, m_styles.summary, summaryText);
 
     const QRectF activeRect = m_activeLevel == 0 ? rootRect
                             : m_activeLevel == 1 ? childRect
-                                                 : deeperRect;
+                            : m_activeLevel == 2 ? deeperRect
+                                                 : summaryRect;
     QPen ringPen(m_accent);
     ringPen.setWidthF(2.0);
     painter->setPen(ringPen);
@@ -527,15 +544,21 @@ void StylePreviewWidget::paintRainbowPreview(QPainter* painter) {
     const qreal rowArea = (height() - 2 * pad) / rows;
 
     // 面板只有 280 px 宽，节点必须明显小于真实节点，6 行才放得下。
+    // 选中「概要」层级时要额外留出一格放概要节点，l2 相应收窄。
+    const bool showSummary = m_activeLevel == 3;
+    const qreal summaryWidth = showSummary ? qBound<qreal>(28.0, availWidth * 0.20, 46.0) : 0.0;
     const qreal l1Width = qBound<qreal>(34.0, availWidth * 0.28, 60.0);
-    const qreal l2Width = qBound<qreal>(54.0, availWidth * 0.44, 100.0);
+    const qreal l2Width = showSummary
+        ? qBound<qreal>(40.0, availWidth * 0.34, 80.0)
+        : qBound<qreal>(54.0, availWidth * 0.44, 100.0);
     const qreal nodeHeight = qBound<qreal>(16.0, rowArea - 4.0, 26.0);
     const qreal connectGap = 14.0;
 
     QFont labelFont = m_styles.deeper.font();
     labelFont.setPointSize(qBound(6, labelFont.pointSize(), 9));
 
-    const qreal contentWidth = l1Width + connectGap + l2Width;
+    const qreal contentWidth = l1Width + connectGap + l2Width
+                             + (showSummary ? connectGap + summaryWidth : 0.0);
     const qreal startX = pad + qMax<qreal>(0.0, (availWidth - contentWidth) / 2.0);
 
     for (int i = 0; i < rows; ++i) {
@@ -573,9 +596,30 @@ void StylePreviewWidget::paintRainbowPreview(QPainter* painter) {
         drawNodeText(painter, l1Rect, l1, QStringLiteral("1 级"));
         drawNodeText(painter, l2Rect, l2, QStringLiteral("2 级"));
 
+        // 概要节点不吃彩虹分支：它有自己的样式，所以只在选中分支那一行画一个示意，
+        // 用的也永远是 m_styles.summary。其它行不画，避免让人以为它会跟着分支变色。
+        QRectF summaryRect;
+        if (showSummary && i == m_rainbowSelectedBranch) {
+            summaryRect = QRectF(l2Rect.right() + connectGap,
+                                 centerY - nodeHeight / 2.0,
+                                 summaryWidth, nodeHeight);
+            MindMapStyle summaryStyle = m_styles.summary;
+            summaryStyle.borderWidth = qBound(1, summaryStyle.borderWidth, 3);
+            summaryStyle.fontPointSize = labelFont.pointSize();
+            QPen summaryPen(m_connector);
+            summaryPen.setWidthF(1.2);
+            summaryPen.setCapStyle(Qt::RoundCap);
+            painter->setPen(summaryPen);
+            painter->drawLine(QPointF(l2Rect.right(), centerY),
+                              QPointF(summaryRect.left(), centerY));
+            drawNodeShape(painter, summaryRect, summaryStyle);
+            drawNodeText(painter, summaryRect, summaryStyle, QStringLiteral("概要"));
+        }
+
         const QRectF activeRect = m_activeLevel == 1 ? l1Rect
                                 : m_activeLevel == 2 ? l2Rect
-                                                     : QRectF();
+                                : (m_activeLevel == 3 && summaryRect.isValid()) ? summaryRect
+                                                                              : QRectF();
         if (activeRect.isValid()) {
             QPen ringPen(m_accent);
             ringPen.setWidthF(1.6);

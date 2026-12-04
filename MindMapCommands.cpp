@@ -6,6 +6,7 @@
 #include "MindMapImageItem.h"
 #include "MindMapView.h"
 #include "MindMapIO.h"
+#include "MindMapSummaryItem.h"
 
 static MindMapNode* findSelectedNode(QGraphicsScene* scene) {
     if (!scene) return nullptr;
@@ -31,6 +32,8 @@ void relayout(MindMapNode* root) {
     root->clearEdges();
     root->layoutTree(0, 0);
     root->adjustLayout();
+    // 坐标定稿后再算概要节点的括号与位置，最后才画连线。
+    root->updateAllSummaryGeometry();
     root->updateAllEdges();
 }
 
@@ -41,6 +44,14 @@ void detachSubtree(MindMapNode* node, QGraphicsScene* scene) {
     for (auto* child : node->childNodes()) {
         detachSubtree(child, scene);
     }
+    // 概要节点不在 childNodes 里，单独摘除；它们的括号是独立 item，也要一起离场。
+    for (auto* summary : node->summaryNodes()) {
+        if (!summary) continue;
+        if (summary->summaryItem() && summary->summaryItem()->scene()) {
+            summary->summaryItem()->scene()->removeItem(summary->summaryItem());
+        }
+        detachSubtree(summary, scene);
+    }
 }
 
 void attachSubtree(MindMapNode* node, QGraphicsScene* scene) {
@@ -48,6 +59,13 @@ void attachSubtree(MindMapNode* node, QGraphicsScene* scene) {
     if (scene && !node->scene()) scene->addItem(node);
     for (auto* child : node->childNodes()) {
         attachSubtree(child, scene);
+    }
+    for (auto* summary : node->summaryNodes()) {
+        if (!summary) continue;
+        attachSubtree(summary, scene);
+        if (summary->summaryItem() && scene && !summary->summaryItem()->scene()) {
+            scene->addItem(summary->summaryItem());
+        }
     }
 }
 
@@ -230,6 +248,21 @@ RemoveNodeCommand::RemoveNodeCommand(MindMapNode* node, QGraphicsScene* scene)
     setText("删除节点");
     if (!m_node) return;
     m_parent = m_node->parentNode();
+    m_isSummaryNode = m_node->isSummary();
+    if (m_isSummaryNode) {
+        // 概要节点放在父节点的 m_summaries 里，下标、邻居都在那个容器里算。
+        if (m_parent) {
+            m_index = m_parent->summaryNodes().indexOf(m_node);
+            m_summaryFirstIndex = m_node->coverFirstIndex();
+            m_summaryLastIndex = m_node->coverLastIndex();
+            auto siblings = m_parent->childNodes();
+            if (m_summaryLastIndex >= 0 && m_summaryLastIndex < siblings.size()) {
+                m_newSelected = siblings.at(m_summaryLastIndex);
+            }
+            if (!m_newSelected) m_newSelected = m_parent;
+        }
+        return;
+    }
     if (m_parent) {
         m_index = m_parent->childNodes().indexOf(m_node);
         auto siblings = m_parent->childNodes();
@@ -241,6 +274,20 @@ RemoveNodeCommand::RemoveNodeCommand(MindMapNode* node, QGraphicsScene* scene)
         } else {
             m_newSelected = m_parent;
         }
+        // 被删的节点可能是某条概要的端点。构造发生在真正删除之前，
+        // 正好用来记录「删除前」的区间，撤销时据此原样恢复。
+        m_prunes.clear();
+        const auto summaries = m_parent->summaryNodes();
+        for (auto* summary : summaries) {
+            if (!summary) continue;
+            SummaryPrune prune;
+            prune.summary = summary;
+            prune.parent = m_parent;
+            prune.index = m_parent->summaryNodes().indexOf(summary);
+            prune.firstIndex = summary->coverFirstIndex();
+            prune.lastIndex = summary->coverLastIndex();
+            m_prunes.append(prune);
+        }
     }
 }
 
@@ -248,14 +295,22 @@ RemoveNodeCommand::~RemoveNodeCommand() {
     if (m_node && !m_node->parentNode() && !m_node->scene()) {
         delete m_node;
     }
+    discardSummaryPrunes(m_prunes);
 }
 
 void RemoveNodeCommand::undo() {
     if (!m_node) return;
     if (m_parent) {
-        m_parent->insertChild(m_index, m_node);
+        if (m_isSummaryNode) {
+            m_parent->addSummary(m_node, m_summaryFirstIndex, m_summaryLastIndex);
+            if (!m_node->scene()) m_scene->addItem(m_node);
+            for (auto* child : m_node->childNodes()) attachSubtree(child, m_scene);
+        } else {
+            m_parent->insertChild(m_index, m_node);
+            attachSubtree(m_node, m_scene);
+            restoreSummaryPrunes(m_prunes);
+        }
     }
-    attachSubtree(m_node, m_scene);
     if (m_newSelected) m_newSelected->setNodeSelected(false);
     m_node->setNodeSelected(true);
     relayout(m_node->getRoot());
@@ -265,7 +320,14 @@ void RemoveNodeCommand::undo() {
 void RemoveNodeCommand::redo() {
     if (!m_node) return;
     if (m_parent) {
-        m_parent->removeChild(m_node);
+        if (m_isSummaryNode) {
+            m_parent->removeSummary(m_node);
+            m_node->detachSummaryItem();
+            for (auto* child : m_node->childNodes()) detachSubtree(child, m_scene);
+        } else {
+            m_parent->removeChild(m_node);
+            applySummaryPrunes(m_prunes);
+        }
     }
     detachSubtree(m_node, m_scene);
     m_node->setNodeSelected(false);
@@ -302,6 +364,7 @@ DragMoveCommand::DragMoveCommand(MindMapNode* node, MindMapNode* oldParent, int 
 }
 
 DragMoveCommand::~DragMoveCommand() {
+    discardSummaryPrunes(m_prunes);
 }
 
 void DragMoveCommand::undo() {
@@ -313,6 +376,8 @@ void DragMoveCommand::undo() {
         } else {
             m_oldParent->addChild(m_node);
         }
+        // 迁走时旧父节点上被摘掉的概要素，回到原位之后重新挂上。
+        restoreSummaryPrunes(m_prunes);
     }
     if (m_scene) {
         if (!m_node->scene()) m_scene->addItem(m_node);
@@ -328,12 +393,20 @@ void DragMoveCommand::undo() {
 
 void DragMoveCommand::redo() {
     if (!m_node || !m_newParent) return;
-    if (m_oldParent) m_oldParent->removeChild(m_node);
+    // 先记录旧父节点的概要素，节点迁走之后区间可能变空。
+    m_prunes.clear();
+    if (m_oldParent) {
+        QVector<MindMapNode*> moved;
+        moved.append(m_node);
+        collectPrunableSummaries(moved, m_prunes);
+        m_oldParent->removeChild(m_node);
+    }
     if (m_newIndex >= 0) {
         m_newParent->insertChild(m_newIndex, m_node);
     } else {
         m_newParent->addChild(m_node);
     }
+    if (m_oldParent) applySummaryPrunes(m_prunes);
     if (m_scene) {
         if (!m_node->scene()) m_scene->addItem(m_node);
         for (auto* child : m_node->childNodes()) {
@@ -379,10 +452,15 @@ void MultiReparentCommand::restoreOldParents() {
     }
 }
 
+MultiReparentCommand::~MultiReparentCommand() {
+    discardSummaryPrunes(m_prunes);
+}
+
 void MultiReparentCommand::undo() {
     if (m_nodes.isEmpty()) return;
     detachFromCurrentParents();
     restoreOldParents();
+    restoreSummaryPrunes(m_prunes);
     for (MindMapNode* node : m_nodes) attachSubtree(node, m_scene);
     MindMapNode* root = m_nodes.first() ? m_nodes.first()->getRoot() : nullptr;
     relayout(root);
@@ -396,12 +474,16 @@ void MultiReparentCommand::redo() {
         if (m_oldParents[i] == m_newParent && m_oldIndices[i] < m_newIndex)
             --adjustedIndex;
     }
+    // 迁走之前先把各旧父节点上的概要素记下来：区间可能就此变空。
+    m_prunes.clear();
+    collectPrunableSummaries(m_nodes, m_prunes);
     detachFromCurrentParents();
     adjustedIndex = qBound(0, adjustedIndex, int(m_newParent->childNodes().size()));
     for (int i = 0; i < m_nodes.size(); ++i) {
         m_newParent->insertChild(adjustedIndex + i, m_nodes[i]);
         attachSubtree(m_nodes[i], m_scene);
     }
+    applySummaryPrunes(m_prunes);
     MindMapNode* root = m_newParent->getRoot();
     relayout(root);
     if (m_scene) m_scene->update();
@@ -1132,7 +1214,13 @@ void ReplaceDocumentCommand::install(const QJsonObject& doc) {
     for (auto* node : roots) {
         delete node;
     }
-    // 连线等残留 item。
+    // 连线等残留 item。clear() 会连带销毁挂在场景上的概要作用框图元，
+    // 而视图里可能还留着指向它们的交互指针，所以先让视图整体失联。
+    if (!m_scene->views().isEmpty()) {
+        if (auto* view = dynamic_cast<MindMapView*>(m_scene->views().first())) {
+            view->resetForSceneChange();
+        }
+    }
     m_scene->clear();
 
     MindMapNode* newRoot = MindMapIO::deserialize(doc, m_scene);
@@ -1140,6 +1228,8 @@ void ReplaceDocumentCommand::install(const QJsonObject& doc) {
 
     newRoot->layoutTree(0, 0);
     newRoot->adjustLayout();
+    // adjustLayout 可能再移动整棵子树，概要几何必须在最终位置上重算。
+    newRoot->updateAllSummaryGeometry();
     newRoot->updateAllEdges();
     newRoot->setNodeSelected(true);
     m_scene->update();
@@ -1159,4 +1249,218 @@ void ReplaceDocumentCommand::redo() {
 
 void ReplaceDocumentCommand::undo() {
     install(m_oldDoc);
+}
+
+// ===== 概要节点命令 =====
+
+// 把场景里除 except 之外的节点全部取消选中。
+static void selectOnly(MindMapNode* except, QGraphicsScene* scene, MindMapNode* target) {
+    if (!scene) return;
+    for (auto* item : scene->items()) {
+        if (auto* node = dynamic_cast<MindMapNode*>(item)) {
+            if (node != target && node != except) node->setNodeSelected(false);
+        }
+    }
+    if (target) target->setNodeSelected(true);
+}
+
+AddSummaryCommand::AddSummaryCommand(MindMapNode* parent, int firstIndex, int lastIndex,
+                                     QGraphicsScene* scene)
+    : m_parent(parent), m_scene(scene) {
+    setText(QStringLiteral("添加概要"));
+    m_firstIndex = qMin(firstIndex, lastIndex);
+    m_lastIndex = qMax(firstIndex, lastIndex);
+    if (!m_parent) return;
+
+    m_prevSelected = findSelectedNode(scene);
+
+    // 概要节点不进父节点的 m_children，只挂在 m_summaries 里，
+    // 这样布局、导出、导航都不需要额外过滤。
+    m_summary = new MindMapNode(QString(), nullptr);
+    m_parent->addSummary(m_summary, m_firstIndex, m_lastIndex);
+    attachSubtree(m_summary, m_scene);
+    // push() 会紧接着调一次 redo()，构造里已经建好了，跳过那一次。
+    m_skipInitialRedo = true;
+
+    relayout(m_parent->getRoot());
+    selectOnly(m_prevSelected, m_scene, m_summary);
+    if (m_scene) m_scene->update();
+    triggerSceneExpand(m_summary);
+    if (m_scene && !m_scene->views().isEmpty()) {
+        if (auto* view = dynamic_cast<MindMapView*>(m_scene->views().first()))
+            view->ensureNodeInEditSafeZone(m_summary);
+    }
+}
+
+AddSummaryCommand::~AddSummaryCommand() {
+    if (m_ownsNode && m_summary && !m_summary->parentNode() && !m_summary->scene()) {
+        delete m_summary;
+    }
+}
+
+void AddSummaryCommand::undo() {
+    if (!m_summary || !m_parent) return;
+    m_parent->removeSummary(m_summary);
+    // 括号是挂场景的独立图元，撤销时也要一起摘掉。
+    m_summary->detachSummaryItem();
+    detachSubtree(m_summary, m_scene);
+    m_summary->setNodeSelected(false);
+    if (m_prevSelected) m_prevSelected->setNodeSelected(true);
+    relayout(m_parent->getRoot());
+    m_ownsNode = true;
+    triggerSceneExpand(m_parent);
+}
+
+void AddSummaryCommand::redo() {
+    if (!m_summary || !m_parent) return;
+    if (m_skipInitialRedo) {
+        // 构造时已经把节点挂好并选好，push() 紧接着的这次 redo 什么都不用做。
+        m_skipInitialRedo = false;
+        m_ownsNode = false;
+        return;
+    }
+    m_parent->addSummary(m_summary, m_firstIndex, m_lastIndex);
+    attachSubtree(m_summary, m_scene);
+    selectOnly(m_prevSelected, m_scene, m_summary);
+    relayout(m_parent->getRoot());
+    m_ownsNode = false;
+    triggerSceneExpand(m_summary);
+}
+
+// ===== ChangeSummaryRangeCommand =====
+ChangeSummaryRangeCommand::ChangeSummaryRangeCommand(MindMapNode* summary,
+                                                     int oldFirst, int oldLast,
+                                                     int newFirst, int newLast)
+    : m_summary(summary),
+      m_oldFirst(qMin(oldFirst, oldLast)),
+      m_oldLast(qMax(oldFirst, oldLast)),
+      m_newFirst(qMin(newFirst, newLast)),
+      m_newLast(qMax(newFirst, newLast)) {
+    setText(QStringLiteral("调整概要范围"));
+}
+
+// 区间两端都换成下标对应的兄弟节点，同时回写指针，避免端点指针悬空。
+static void applySummaryRange(MindMapNode* summary, int first, int last) {
+    if (!summary || !summary->parentNode()) return;
+    const QVector<MindMapNode*> siblings = summary->parentNode()->childNodes();
+    if (siblings.isEmpty()) return;
+    first = qBound(0, first, siblings.size() - 1);
+    last = qBound(0, last, siblings.size() - 1);
+    summary->setCoverRange(siblings.at(first), siblings.at(last), first, last);
+}
+
+void ChangeSummaryRangeCommand::undo() {
+    applySummaryRange(m_summary, m_oldFirst, m_oldLast);
+    if (m_summary) relayout(m_summary->getRoot());
+}
+
+void ChangeSummaryRangeCommand::redo() {
+    applySummaryRange(m_summary, m_newFirst, m_newLast);
+    if (m_summary) relayout(m_summary->getRoot());
+}
+
+// ===== RemoveSummaryCommand =====
+RemoveSummaryCommand::RemoveSummaryCommand(MindMapNode* summary, QGraphicsScene* scene)
+    : m_summary(summary), m_scene(scene) {
+    setText(QStringLiteral("删除概要"));
+    if (!m_summary) return;
+    m_parent = m_summary->parentNode();
+    if (m_parent) m_index = m_parent->summaryNodes().indexOf(m_summary);
+    m_firstIndex = m_summary->coverFirstIndex();
+    m_lastIndex = m_summary->coverLastIndex();
+    m_prevSelected = m_summary->isNodeSelected() ? m_parent : nullptr;
+}
+
+RemoveSummaryCommand::~RemoveSummaryCommand() {
+    if (m_ownsNode && m_summary && !m_summary->parentNode() && !m_summary->scene()) {
+        delete m_summary;
+    }
+}
+
+void RemoveSummaryCommand::undo() {
+    if (!m_summary || !m_parent) return;
+    m_parent->addSummary(m_summary, m_firstIndex, m_lastIndex);
+    attachSubtree(m_summary, m_scene);
+    selectOnly(nullptr, m_scene, m_summary);
+    relayout(m_parent->getRoot());
+    m_ownsNode = false;
+    triggerSceneExpand(m_summary);
+}
+
+void RemoveSummaryCommand::redo() {
+    if (!m_summary || !m_parent) return;
+    m_summary->setNodeSelected(false);
+    m_parent->removeSummary(m_summary);
+    // 括号/横线是挂场景的独立图元，节点留在命令里不析构，必须在这里显式摘掉，
+    // 否则删掉概要节点后它的前驱连线还留在画面上。
+    m_summary->detachSummaryItem();
+    detachSubtree(m_summary, m_scene);
+    if (m_prevSelected) m_prevSelected->setNodeSelected(true);
+    relayout(m_parent->getRoot());
+    m_ownsNode = true;
+    triggerSceneExpand(m_parent);
+}
+
+// ===== 概要自动清理 =====
+
+// 收集一批节点所在父节点上的全部概要（连同它们当前的区间）。
+// 必须在真正删除/移动节点之前调用：此时下标还覆盖着即将消失的那个节点，
+// 撤销时按这份区间恢复才能把节点重新纳回范围内。
+void collectPrunableSummaries(const QVector<MindMapNode*>& nodes, QVector<SummaryPrune>& out) {
+    QVector<MindMapNode*> parents;
+    for (auto* node : nodes) {
+        MindMapNode* parent = node ? node->parentNode() : nullptr;
+        if (parent && !parents.contains(parent)) parents.append(parent);
+    }
+    for (auto* parent : parents) {
+        const auto summaries = parent->summaryNodes();
+        for (auto* summary : summaries) {
+            if (!summary) continue;
+            SummaryPrune prune;
+            prune.summary = summary;
+            prune.parent = parent;
+            prune.index = parent->summaryNodes().indexOf(summary);
+            prune.firstIndex = summary->coverFirstIndex();
+            prune.lastIndex = summary->coverLastIndex();
+            out.append(prune);
+        }
+    }
+}
+
+// 结构变化完成之后调用：区间已经变空的概要就地摘除（不删除节点，所有权交给调用方）。
+void applySummaryPrunes(QVector<SummaryPrune>& prunes) {
+    for (auto& prune : prunes) {
+        if (!prune.summary || !prune.parent) continue;
+        if (prune.summary->parentNode() != prune.parent) continue;
+        if (!prune.summary->summaryRangeEmpty()) continue;
+        prune.summary->setNodeSelected(false);
+        QGraphicsScene* scene = prune.parent->scene();
+        prune.parent->removeSummary(prune.summary);
+        // 连同括号一起离场；概要节点自己的子树也要跟着走，
+        // 否则自动清理之后它的子节点会孤零零地留在画面上。
+        prune.summary->detachSummaryItem();
+        detachSubtree(prune.summary, scene);
+    }
+}
+
+// 命令析构时调用：摘下来的概要没人再复活，连子树一起回收。
+void discardSummaryPrunes(QVector<SummaryPrune>& prunes) {
+    for (auto& prune : prunes) {
+        MindMapNode* summary = prune.summary;
+        if (!summary) continue;
+        if (summary->parentNode() || summary->scene()) continue;
+        delete summary;
+    }
+    prunes.clear();
+}
+
+// 撤销结构变化之后调用：把之前摘除的概要按原区间挂回去。
+void restoreSummaryPrunes(QVector<SummaryPrune>& prunes) {
+    for (auto& prune : prunes) {
+        if (!prune.summary || !prune.parent) continue;
+        if (prune.summary->parentNode()) continue;
+        QGraphicsScene* scene = prune.parent->scene();
+        prune.parent->addSummary(prune.summary, prune.firstIndex, prune.lastIndex);
+        attachSubtree(prune.summary, scene);
+    }
 }

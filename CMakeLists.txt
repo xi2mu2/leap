@@ -118,6 +118,8 @@ add_executable(leap WIN32
     MindMapIO.h
     MindMapNode.cpp
     MindMapNode.h
+    MindMapSummaryItem.cpp
+    MindMapSummaryItem.h
     MindMapNodeGeometry.h
     MindMapSceneRect.h
     MindMapNodeSizeCache.h
@@ -226,6 +228,19 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME mindmap_viewport_stability_test COMMAND mindmap_viewport_stability_test)
     set_tests_properties(mindmap_viewport_stability_test PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+    # 概要节点：作用框几何、嵌套括号错位、区间收缩与自动清理、序列化往返、
+    # canCreateSummary 判据。需要真实的 QGraphicsScene/QGraphicsView，因此复用
+    # leap 的源列表（同 mindmap_viewport_stability_test）。
+    add_executable(mindmap_summary_test
+        tests/MindMapSummaryTest.cpp ${LEAP_CACHE_TEST_SOURCES})
+    target_include_directories(mindmap_summary_test PRIVATE "${CMAKE_SOURCE_DIR}" "${CMAKE_SOURCE_DIR}/libs" "${LEAP_GENERATED_DIR}")
+    target_link_libraries(mindmap_summary_test PRIVATE ${LEAP_MAIN_TEST_LINK_LIBS})
+    if(WIN32)
+        target_link_libraries(mindmap_summary_test PRIVATE dwmapi bcrypt)
+    endif()
+    add_test(NAME mindmap_summary_test COMMAND mindmap_summary_test)
+    set_tests_properties(mindmap_summary_test PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
     add_executable(mindmap_style_test tests/MindMapStyleTest.cpp)
     target_link_libraries(mindmap_style_test PRIVATE Qt6::Core Qt6::Gui)

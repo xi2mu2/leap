@@ -1,5 +1,6 @@
 #include "MindMapNode.h"
 #include "MindMapNodeGeometry.h"
+#include "MindMapSummaryItem.h"
 #include "MindMapImageItem.h"
 #include "MindMapIO.h"
 #include "MindMapFormulaDialog.h"
@@ -31,6 +32,21 @@ QUndoStack* MindMapNode::s_undoStack = nullptr;
 QJsonObject MindMapNode::s_clipboardData;
 bool MindMapNode::s_hasClipboard = false;
 bool MindMapNode::s_darkMode = false;
+
+namespace {
+
+// 存活登记表：见 MindMapNode.h 里 isLive() 的说明。
+QSet<const MindMapNode*>& nodeLiveRegistry() {
+    static QSet<const MindMapNode*> registry;
+    return registry;
+}
+
+}  // namespace
+
+bool MindMapNode::isLive(const MindMapNode* node) {
+    if (!node) return false;
+    return nodeLiveRegistry().contains(node);
+}
 
 // ==================== 全局辅助 ====================
 
@@ -307,10 +323,78 @@ static bool compareNodeX(MindMapNode* a, MindMapNode* b) {
     return a->x() < b->x();
 }
 
+// 定义在布局段落里，概要节点定位时需要提前用到。
+static void refreshSubtreeNodeSizes(MindMapNode* node);
+
+// 概要素的父节点子树在场景里的最右边界（不含右端节点自己的子节点以外的任何东西，
+// 也绝不含任何概要素——否则概要素会把作用框越推越宽，形成自反馈）。
+static qreal topicRightEdge(MindMapNode* node) {
+    if (!node) return 0;
+    qreal right = node->mapRectToScene(node->rect()).right();
+    if (node->isExpanded()) {
+        for (auto* child : node->childNodes()) {
+            right = qMax(right, topicRightEdge(child));
+        }
+    }
+    return right;
+}
+
+// 区间内某个节点「整棵子树」（含自身）在场景里的上下极值。
+// 作用框要把概览的子树一起框住，所以不能只看端点节点自己的矩形。
+static void topicVerticalExtent(MindMapNode* node, qreal* top, qreal* bottom) {
+    if (!node) return;
+    const QRectF rect = node->mapRectToScene(node->rect());
+    *top = qMin(*top, rect.top());
+    *bottom = qMax(*bottom, rect.bottom());
+    if (node->isExpanded()) {
+        for (auto* child : node->childNodes()) {
+            topicVerticalExtent(child, top, bottom);
+        }
+    }
+}
+
+// 计算概要覆盖区间的几何。端点全部是同一父节点下的普通兄弟节点。
+// 返回 false 表示区间当前无法解析（端点丢失或区间为空）。
+static bool resolveCoverRange(MindMapNode* summary, MindMapNode** first, MindMapNode** last) {
+    *first = nullptr;
+    *last = nullptr;
+    if (!summary || !summary->parentNode()) return false;
+
+    MindMapNode* parent = summary->parentNode();
+    const QVector<MindMapNode*> siblings = parent->childNodes();
+    if (siblings.isEmpty()) return false;
+
+    // 下标才是权威：插入/删除兄弟时由 addChild/insertChild/removeChild 统一维护，
+    // 指针只是外部查询用的缓存。缓存可能是兄弟节点被删除后遗留的悬空指针，
+    // 所以回落到指针之前必须先用存活登记确认它还在。
+    int fi = summary->coverFirstIndex();
+    int li = summary->coverLastIndex();
+    if (fi < 0 && MindMapNode::isLive(summary->coverFirst())) {
+        fi = siblings.indexOf(summary->coverFirst());
+    }
+    if (li < 0 && MindMapNode::isLive(summary->coverLast())) {
+        li = siblings.indexOf(summary->coverLast());
+    }
+
+    // 区间退化时按单节点处理，再夹紧到合法下标。
+    if (fi < 0 && li >= 0) fi = li;
+    if (li < 0 && fi >= 0) li = fi;
+    if (fi < 0 || li < 0) return false;
+    if (fi > li) return false;   // 区间已空：由命令层负责清理这条概要
+
+    fi = qBound(0, fi, siblings.size() - 1);
+    li = qBound(0, li, siblings.size() - 1);
+
+    *first = siblings.at(fi);
+    *last = siblings.at(li);
+    return *first && *last;
+}
+
 // ==================== 构造 / 析构 ====================
 
 MindMapNode::MindMapNode(const QString& text, MindMapNode* parent)
     : QGraphicsRectItem(nullptr), m_parent(parent), m_editingTextBlock(nullptr) {
+    nodeLiveRegistry().insert(this);
     setFlag(QGraphicsItem::ItemIsSelectable, false);
     setFlag(QGraphicsItem::ItemIsFocusable);
 
@@ -328,15 +412,35 @@ MindMapNode::MindMapNode(const QString& text, MindMapNode* parent)
 }
 
 MindMapNode::~MindMapNode() {
+    nodeLiveRegistry().remove(this);
+
     if (m_hoverOwner) {
         MindMapHoverTracker* hoverOwner = m_hoverOwner;
         m_hoverOwner = nullptr;
         hoverOwner->forgetNode(this);
     }
 
-    if (m_parent) {
-        m_parent->removeChild(this);
+    // 视图侧为概要作用框保留了两条反向裸指针（边界拖拽中的节点、当前悬停的
+    // 作用框图元）。撤销、删除、清场景都会把本节点连同作用框一起销毁，
+    // 不去通知就会留下悬空指针，之后一次 mouseMove/mouseRelease 即崩溃。
+    if (scene()) {
+        const auto views = scene()->views();
+        for (QGraphicsView* view : views) {
+            if (auto* mindMapView = qobject_cast<MindMapView*>(view)) {
+                if (m_summaryItem) mindMapView->forgetSummaryItem(m_summaryItem);
+                mindMapView->forgetNode(this);
+            }
+        }
     }
+
+    if (m_parent) {
+        // 概要节点挂在 m_summaries 上，普通节点的 m_children 里没有它。
+        if (isSummary()) m_parent->removeSummary(this);
+        else m_parent->removeChild(this);
+    }
+
+    // 作用框/括号是挂在场景上的独立图元，必须在这里显式回收。
+    detachSummaryItem();
 
     // 【修复】清理所有 Block 之前，先解除 Image/Formula item 的 Qt 父子关系
     // 避免 block 析构时和 MindMapNode 析构时的 double-free
@@ -371,6 +475,14 @@ MindMapNode::~MindMapNode() {
     for (auto* child : childrenCopy) {
         child->m_parent = nullptr;
         delete child;
+    }
+
+    // 概要节点没有子节点（需求上不允许再给概要做概要），但保险起见一并回收。
+    QVector<MindMapNode*> summariesCopy = m_summaries;
+    m_summaries.clear();
+    for (auto* summary : summariesCopy) {
+        summary->m_parent = nullptr;
+        delete summary;
     }
 }
 
@@ -418,12 +530,50 @@ int MindMapNode::styleBranchIndex() const {
     }
     const MindMapNode* root = branch->m_parent;
     if (!root) return -1;
+    // 概要不挂在 m_children 里，indexOf 只会得到 -1。概要自己（直接挂在根上时）
+    // 和它的子节点都要沿用「被概括区间首节点」所在的分支，否则概要子树会退回
+    // 第 0 个分支的颜色。
+    if (branch->isSummary()) {
+        const int probe = branch->m_coverFirstIndex >= 0 ? branch->m_coverFirstIndex
+                                                         : branch->m_coverLastIndex;
+        if (probe >= 0 && probe < root->m_children.size()) {
+            const MindMapNode* first = root->m_children.at(probe);
+            return first == this ? -1 : first->styleBranchIndex();
+        }
+        return -1;
+    }
     const int index = root->m_children.indexOf(const_cast<MindMapNode*>(branch));
     return index < 0 ? 0 : index;
 }
 
 MindMapStyle MindMapNode::styleForCurrentLevel() const {
     const MindMapLevelStyles& styles = styleRoot()->m_levelStyles;
+    // 概要节点不参与层级配色，始终用独立的概要样式（白底、独立字号）。
+    // 但开启彩虹分支时，边框与字色跟着所属分支走：
+    //   边框 = 该分支「1 级子节点」的填充色；
+    //   字色 = 该分支「2 级及更深」节点的字色。
+    if (isSummary()) {
+        // 填充沿用用户在设置里给概要配的颜色（出厂是白色），这里只派生边框与字色。
+        MindMapStyle s = styles.summary;
+        if (!styles.rainbow.enabled || !m_parent) {
+            // 不开彩虹：默认黑框黑字（出厂样式本身就是黑框黑字，用户改过就按用户的）。
+            return s;
+        }
+        // 概要自己不在 m_children 里，styleBranchIndex() 会把父节点当成分支，
+        // 所以改用「区间第一个节点」所在的分支，这样概括根节点的子节点时也对得上。
+        int branch = styleBranchIndex();
+        const int count = m_parent->m_children.size();
+        const int probe = m_coverFirstIndex >= 0 ? m_coverFirstIndex : m_coverLastIndex;
+        if (count > 0 && probe >= 0 && probe < count) {
+            branch = m_parent->m_children.at(probe)->styleBranchIndex();
+        }
+        const MindMapStyle branchHead = styles.rainbow.styleFor(styles.firstChild, branch, 1);
+        const MindMapStyle branchDeep = styles.rainbow.styleFor(styles.deeper, branch, 2);
+        if (branchHead.fillColor.isValid()) s.borderColor = branchHead.fillColor;
+        if (branchDeep.textColor.isValid()) s.textColor = branchDeep.textColor;
+        s.borderFollowsFill = false;
+        return s;
+    }
     const int level = styleLevel();
     const MindMapStyle& base =
         level == 0 ? styles.root : (level == 1 ? styles.firstChild : styles.deeper);
@@ -437,6 +587,9 @@ void MindMapNode::reapplyStylesToSubtree() {
     applyStyle(styleForCurrentLevel());
     for (auto* child : m_children) {
         if (child) child->reapplyStylesToSubtree();
+    }
+    for (auto* summary : m_summaries) {
+        if (summary) summary->reapplyStylesToSubtree();
     }
 }
 
@@ -515,6 +668,8 @@ void MindMapNode::applyLevelStyles(const MindMapLevelStyles& styles) {
         if (!node) return;
         node->applyStyle(node->styleForCurrentLevel());
         for (auto* child : node->m_children) visit(child);
+        // 概要节点不在 m_children 里，但同样要跟着主题换样式。
+        for (auto* summary : node->m_summaries) visit(summary);
     };
     visit(root);
 }
@@ -536,6 +691,12 @@ void MindMapNode::addChild(MindMapNode* child) {
                 for (auto* descendant : node->m_children) {
                     refreshStyles(descendant);
                 }
+                // 概要不在 m_children 里，但同样依赖父链查样式：反序列化时子树
+                // 先挂在游离节点上刷过一次，这里必须一起重刷，否则概要及其子节点
+                // 会保留“未开彩虹”的默认配色。
+                for (auto* summary : node->m_summaries) {
+                    refreshStyles(summary);
+                }
             };
         refreshStyles(child);
         // 【修复】如果父节点当前处于折叠状态，新子节点应同步隐藏
@@ -552,6 +713,14 @@ void MindMapNode::insertChild(int index, MindMapNode* child) {
     if (index > m_children.size()) index = m_children.size();
     m_children.insert(index, child);
     child->m_parent = this;
+    // 概要区间按兄弟下标记录，插入点之后的所有区间端点都要右移一格。
+    for (auto* summary : m_summaries) {
+        if (!summary) continue;
+        if (summary->m_coverFirstIndex >= index) ++summary->m_coverFirstIndex;
+        if (summary->m_coverLastIndex >= index) ++summary->m_coverLastIndex;
+        // 下标变了，端点指针缓存必须跟着重算，否则会指向前一个兄弟。
+        summary->refreshCoverEndpoints();
+    }
     // 插入的子树可能已经带着后代（拖拽换父、撤销恢复）。彩虹分支的颜色取决于
     // 它落在哪个 1 级分支下，所以整棵子树都要重新套用样式，不能只刷新 child。
     // 关掉彩虹时只需要刷新 child 自身，和原来的开销一致。
@@ -571,9 +740,24 @@ void MindMapNode::insertChild(int index, MindMapNode* child) {
 void MindMapNode::removeChild(MindMapNode* child) {
     prepareGeometryChange();
     const bool wasChild = m_children.contains(child);
+    const int removedIndex = wasChild ? m_children.indexOf(child) : -1;
     m_children.removeAll(child);
     if (child && child->m_parent == this) {
         child->m_parent = nullptr;
+    }
+    // 概要区间按兄弟下标记录：删掉一格后，区间端点整体左移；
+    // 被删的正好是端点时，区间自动收缩一格（收缩到空则由命令层清理这条概要）。
+    // 首末端点的判据不同：删掉首端点时它应该指向后继兄弟（下标不变），
+    // 删掉末端点时则要左移一格，这样区间长度才正好少一。
+    if (removedIndex >= 0) {
+        for (auto* summary : m_summaries) {
+            if (!summary) continue;
+            if (summary->m_coverFirstIndex > removedIndex) --summary->m_coverFirstIndex;
+            if (summary->m_coverLastIndex >= removedIndex) --summary->m_coverLastIndex;
+            // 被删的兄弟可能正是某个端点：指针缓存现在指向已释放节点，
+            // 必须按新下标重新对齐（越界时置空）。
+            summary->refreshCoverEndpoints();
+        }
     }
     // 删掉一个 1 级分支后，它后面兄弟的分支序号会前移，彩虹色必须跟着重排，
     // 否则颜色就不再对应“第几个分支”。分支序号取自根的子列表，所以只有根删除
@@ -582,6 +766,247 @@ void MindMapNode::removeChild(MindMapNode* child) {
         for (auto* sibling : m_children) {
             if (sibling) sibling->reapplyStylesToSubtree();
         }
+    }
+}
+
+// ==================== 概要节点 ====================
+
+void MindMapNode::addSummary(MindMapNode* summary, int firstIndex, int lastIndex) {
+    if (!summary || m_summaries.contains(summary)) return;
+    prepareGeometryChange();
+    m_summaries.append(summary);
+    summary->m_parent = this;
+    summary->m_role = NodeRole::Summary;
+    summary->m_coverFirstIndex = qMin(firstIndex, lastIndex);
+    summary->m_coverLastIndex = qMax(firstIndex, lastIndex);
+    // 先清掉旧缓存再按新下标对齐：概要被撤销后重做时，上一次的端点指针
+    // 可能已经指向被删除的兄弟，绝不能留着。
+    summary->m_coverFirst = nullptr;
+    summary->m_coverLast = nullptr;
+    summary->refreshCoverEndpoints();
+    // 概要节点不吃层级样式，始终用概要样式。
+    // 概要可能自带子树（反序列化、撤销恢复时都是先建好子树再挂上来），
+    // 这些子节点在挂载前按“自己就是根”的默认样式刷过，必须整棵重刷，
+    // 否则它们会停在未开彩虹的配色上（概要在 m_children 之外，addChild 的补偿刷不到）。
+    summary->reapplyStylesToSubtree();
+    if (!m_expanded) {
+        summary->setVisible(false);
+        summary->setSubtreeVisible(false);
+    }
+    invalidateSerializationCache();
+}
+
+void MindMapNode::removeSummary(MindMapNode* summary) {
+    if (!summary) return;
+    prepareGeometryChange();
+    m_summaries.removeAll(summary);
+    if (summary->m_parent == this) summary->m_parent = nullptr;
+    invalidateSerializationCache();
+}
+
+void MindMapNode::setCoverRange(MindMapNode* first, MindMapNode* last,
+                                int firstIndex, int lastIndex) {
+    m_coverFirst = first;
+    m_coverLast = last;
+    m_coverFirstIndex = firstIndex;
+    m_coverLastIndex = lastIndex;
+    // 端点变了，序列化缓存里存的范围就过期了。
+    invalidateSerializationCache();
+    update();
+}
+
+bool MindMapNode::hasCoverRange() const {
+    return m_coverFirst || m_coverLast || m_coverFirstIndex >= 0 || m_coverLastIndex >= 0;
+}
+
+bool MindMapNode::summaryRangeEmpty() const {
+    if (!m_parent) return true;
+    const int count = m_parent->m_children.size();
+    if (count == 0) return true;
+    return m_coverFirstIndex > m_coverLastIndex;
+}
+
+void MindMapNode::adoptCoverIndicesFromEndpoints() {
+    if (!m_parent) return;
+    if (MindMapNode::isLive(m_coverFirst)) {
+        const int idx = m_parent->m_children.indexOf(m_coverFirst);
+        if (idx >= 0) m_coverFirstIndex = idx;
+    }
+    if (MindMapNode::isLive(m_coverLast)) {
+        const int idx = m_parent->m_children.indexOf(m_coverLast);
+        if (idx >= 0) m_coverLastIndex = idx;
+    }
+}
+
+void MindMapNode::refreshCoverEndpoints() {
+    if (!m_parent) return;
+    const QVector<MindMapNode*> siblings = m_parent->m_children;
+    // 下标是权威。越界就清空缓存，绝不留一个指向已删除兄弟的指针。
+    if (m_coverFirstIndex >= 0 && m_coverFirstIndex < siblings.size()) {
+        m_coverFirst = siblings.at(m_coverFirstIndex);
+    } else {
+        m_coverFirst = nullptr;
+    }
+    if (m_coverLastIndex >= 0 && m_coverLastIndex < siblings.size()) {
+        m_coverLast = siblings.at(m_coverLastIndex);
+    } else {
+        m_coverLast = nullptr;
+    }
+}
+
+MindMapNode* MindMapNode::coverFirst() const { return m_coverFirst; }
+MindMapNode* MindMapNode::coverLast() const { return m_coverLast; }
+int MindMapNode::coverFirstIndex() const { return m_coverFirstIndex; }
+int MindMapNode::coverLastIndex() const { return m_coverLastIndex; }
+
+bool MindMapNode::updateSummaryGeometry(qreal rightExtent) {
+    if (!isSummary() || !m_parent) return false;
+
+    MindMapNode* first = nullptr;
+    MindMapNode* last = nullptr;
+    if (!resolveCoverRange(this, &first, &last)) {
+        if (m_summaryItem) m_summaryItem->setGeometry(QRectF(), 0);
+        return false;
+    }
+
+    // 端点下标每次重算后回写，保证结构变化（插入/删除兄弟）后仍能兜底。
+    const QVector<MindMapNode*> siblings = m_parent->childNodes();
+    const int fi = siblings.indexOf(first);
+    const int li = siblings.indexOf(last);
+    if (fi >= 0 && li >= 0) {
+        m_coverFirstIndex = fi;
+        m_coverLastIndex = li;
+    }
+    // 下标刚被校正过，端点指针缓存同步一次，别让它继续指着旧兄弟。
+    refreshCoverEndpoints();
+
+    const QRectF firstRect = first->mapRectToScene(first->rect());
+
+    const int i0 = qMax(0, fi >= 0 ? fi : m_coverFirstIndex);
+    const int i1 = qMin(li >= 0 ? li : m_coverLastIndex, siblings.size() - 1);
+
+    // 上下边界取「区间内每个节点连同它整棵子树」的极值：概览的是子树，
+    // 只看端点节点自身会让框漏掉它们展开的子孙。
+    qreal top = firstRect.top();
+    qreal bottom = firstRect.bottom();
+    qreal left = firstRect.left();
+    for (int i = i0; i <= i1; ++i) {
+        MindMapNode* node = siblings.at(i);
+        if (!node) continue;
+        topicVerticalExtent(node, &top, &bottom);
+        left = qMin(left, node->mapRectToScene(node->rect()).left());
+    }
+    top -= MindMapSummaryItem::BOX_PAD;
+    bottom += MindMapSummaryItem::BOX_PAD;
+    left -= MindMapSummaryItem::BOX_PAD;
+
+    if (rightExtent < 0) {
+        rightExtent = firstRect.right();
+        for (int i = i0; i <= i1; ++i) {
+            rightExtent = qMax(rightExtent, topicRightEdge(siblings.at(i)));
+        }
+    }
+    const qreal right = rightExtent + MindMapSummaryItem::BOX_PAD;
+
+    // 有严格包含本区间的同父概要素时，向右让出一档，避免括号叠在一起。
+    int level = 0;
+    for (auto* other : m_parent->summaryNodes()) {
+        if (!other || other == this) continue;
+        MindMapNode* of = nullptr;
+        MindMapNode* ol = nullptr;
+        if (!resolveCoverRange(other, &of, &ol)) continue;
+        const int ofi = siblings.indexOf(of);
+        const int oli = siblings.indexOf(ol);
+        if (ofi < 0 || oli < 0) continue;
+        const int thisFi = fi >= 0 ? fi : m_coverFirstIndex;
+        const int thisLi = li >= 0 ? li : m_coverLastIndex;
+        if (ofi <= thisFi && oli >= thisLi && (ofi < thisFi || oli > thisLi)) {
+            ++level;
+        }
+    }
+
+    const QRectF coverBox(left, top, right - left, bottom - top);
+    const qreal braceX = right + MindMapSummaryItem::BOX_PAD +
+                         level * MindMapSummaryItem::LEVEL_STEP;
+
+    if (!m_summaryItem) {
+        m_summaryItem = new MindMapSummaryItem(this);
+        if (scene()) scene()->addItem(m_summaryItem);
+    } else if (!m_summaryItem->scene() && scene()) {
+        scene()->addItem(m_summaryItem);
+    }
+    m_summaryItem->setGeometry(coverBox, braceX);
+
+    const qreal summaryX = braceX + MindMapSummaryItem::BRACE_W +
+                           MindMapSummaryItem::LINE_LEN;
+    const qreal summaryY = (top + bottom) / 2.0 - rect().height() / 2.0;
+    if (!qFuzzyCompare(x() + 1.0, summaryX + 1.0) ||
+        !qFuzzyCompare(y() + 1.0, summaryY + 1.0)) {
+        setPos(summaryX, summaryY);
+    }
+    return true;
+}
+
+void MindMapNode::detachSummaryItem() {
+    if (!m_summaryItem) return;
+    // 先断开图元指回本节点的裸指针，再销毁：paint() 里会读 m_summaryNode
+    // 判断选中/悬停状态，若图元在场景里还活着而本节点已经析构，就是 UAF。
+    m_summaryItem->detachSummaryNode();
+    if (m_summaryItem->scene()) m_summaryItem->scene()->removeItem(m_summaryItem);
+    delete m_summaryItem;
+    m_summaryItem = nullptr;
+}
+
+void MindMapNode::updateAllSummaryGeometry() {
+    PerformanceMetrics::ScopedTimer timer(PerformanceMetrics::Stage::SummaryGeometry, m_parent == nullptr);
+
+    // 1) 先递归普通子节点，保证它们的最终位置已经确定。
+    for (auto* child : m_children) child->updateAllSummaryGeometry();
+
+    if (m_summaries.isEmpty()) return;
+
+    // 2) 一次性算出每个 1 级兄弟子树的右边界，供所有概要素按区间取最大值。
+    QVector<qreal> rightEdges;
+    rightEdges.reserve(m_children.size());
+    for (auto* child : m_children) rightEdges.append(topicRightEdge(child));
+
+    for (auto* summary : m_summaries) {
+        if (!summary) continue;
+        MindMapNode* first = nullptr;
+        MindMapNode* last = nullptr;
+        if (!resolveCoverRange(summary, &first, &last)) {
+            summary->updateSummaryGeometry();
+            continue;
+        }
+        const int fi = m_children.indexOf(first);
+        const int li = m_children.indexOf(last);
+        qreal extent = -1;
+        if (fi >= 0 && li >= 0) {
+            const int i0 = qMin(fi, li);
+            const int i1 = qMax(fi, li);
+            extent = rightEdges.at(i0);
+            for (int i = i0; i <= i1; ++i) extent = qMax(extent, rightEdges.at(i));
+        }
+        summary->updateSummaryGeometry(extent);
+
+        // 3) 概要节点自己的子树（允许有子节点）跟着概要节点重新摆放。
+        //    注意：layoutTree(x, y) 会把「自己」也 setPos 到 (x, y)，所以这里的 x
+        //    必须是概要节点自己的 x，不能是子节点的 x，否则每加一个子节点概要
+        //    就会向右平移一个（自身宽度 + H_GAP）。
+        if (summary->isExpanded() && !summary->childNodes().isEmpty()) {
+            const QRectF box = summary->summaryItem()
+                ? summary->summaryItem()->coverBox() : QRectF();
+            const qreal boxCenterY = box.isValid()
+                ? box.center().y()
+                : (first->mapRectToScene(first->rect()).top() +
+                   last->mapRectToScene(last->rect()).bottom()) / 2.0;
+            const qreal summaryX = summary->x();
+            // 用概要节点自己的 x 布局子树：layoutTree 会按子树高度重新定位自身 y，
+            // 列位置仍是几何算出的那个 x。
+            summary->layoutTree(summaryX,
+                                boxCenterY - summary->calcRequiredHeight() / 2.0);
+        }
+        summary->updateAllSummaryGeometry();
     }
 }
 
@@ -1377,6 +1802,8 @@ void MindMapNode::setNodeSelected(bool selected) {
     if (m_isSelected == selected) return;
     m_isSelected = selected;
     update();
+    // 作用框的实线/手柄取决于概要节点的选中状态，需同步重绘。
+    if (m_summaryItem) m_summaryItem->refreshState();
     if (selected) {
         setFocus();
     }
@@ -1687,6 +2114,13 @@ void MindMapNode::setSubtreeVisible(bool visible) {
         child->setVisible(visible);
         child->setSubtreeVisible(visible && child->isExpanded());
     }
+    // 折叠父节点时，挂在它身上的概要节点和它们的括号一起隐藏。
+    for (auto* summary : m_summaries) {
+        if (!summary) continue;
+        summary->setVisible(visible);
+        summary->setSubtreeVisible(visible && summary->isExpanded());
+        if (summary->summaryItem()) summary->summaryItem()->setVisible(visible);
+    }
 }
 
 void MindMapNode::setExpanded(bool expanded) {
@@ -1696,6 +2130,13 @@ void MindMapNode::setExpanded(bool expanded) {
     for (auto* child : m_children) {
         child->setVisible(expanded);
         child->setSubtreeVisible(expanded && child->isExpanded());
+    }
+
+    for (auto* summary : m_summaries) {
+        if (!summary) continue;
+        summary->setVisible(expanded);
+        summary->setSubtreeVisible(expanded && summary->isExpanded());
+        if (summary->summaryItem()) summary->summaryItem()->setVisible(expanded);
     }
 
     if (MindMapNode* root = getRoot()) {
@@ -1848,6 +2289,10 @@ void MindMapNode::clearEdges() {
     for (auto* child : m_children) {
         child->clearEdges();
     }
+    // 概要节点允许有自己的子节点，它们的连线也要一起清掉。
+    for (auto* summary : m_summaries) {
+        if (summary) summary->clearEdges();
+    }
     for (auto* edge : m_edgeItems) {
         if (edge && edge->scene()) edge->scene()->removeItem(edge);
         delete edge;
@@ -1859,6 +2304,9 @@ void MindMapNode::updateAllEdges() {
     PerformanceMetrics::ScopedTimer timer(PerformanceMetrics::Stage::EdgeRebuild, m_parent == nullptr);
     for (auto* child : m_children) {
         child->updateAllEdges();
+    }
+    for (auto* summary : m_summaries) {
+        if (summary) summary->updateAllEdges();
     }
     updateEdges();
 }
@@ -1950,6 +2398,8 @@ bool MindMapNode::updateHoverState(const QPointF& nodePos) {
     if (m_isHovered != shouldHover) {
         m_isHovered = shouldHover;
         update();
+        // 悬停概要节点时作用框显示为虚线。
+        if (m_summaryItem) m_summaryItem->refreshState();
     }
     return shouldHover;
 }
@@ -2275,6 +2725,11 @@ void MindMapNode::keyPressEvent(QKeyEvent* event) {
     switch (event->key()) {
     case Qt::Key_Return:
     case Qt::Key_Enter: {
+        // 概要节点不能有同级节点，Enter 直接忽略（Tab 建子节点仍然允许）。
+        if (isSummary()) {
+            event->accept();
+            return;
+        }
         if (!event->modifiers().testFlag(Qt::ShiftModifier)) {
             if (s_undoStack && scene()) {
                 s_undoStack->push(new AddSiblingCommand(this, scene()));
@@ -2320,6 +2775,29 @@ void MindMapNode::keyPressEvent(QKeyEvent* event) {
     }
     case Qt::Key_Delete:
     case Qt::Key_Backspace: {
+        // 概要节点不是普通子节点，菜单/快捷键删除走自己的命令。
+        if (isSummary()) {
+            if (m_parent && scene() && s_undoStack) {
+                s_undoStack->push(new RemoveSummaryCommand(this, scene()));
+                event->accept();
+                return;
+            }
+            if (m_parent) {
+                MindMapNode* parent = m_parent;
+                MindMapNode* fallback = parent;
+                parent->removeSummary(this);
+                detachSummaryItem();
+                if (scene()) scene()->removeItem(this);
+                setNodeSelected(false);
+                if (fallback) fallback->setNodeSelected(true);
+                relayout(parent->getRoot());
+                delete this;
+                event->accept();
+                return;
+            }
+            event->accept();
+            return;
+        }
         // 优先删除选中的块
         if (m_selectedBlock) {
             int idx = blockIndex(m_selectedBlock);

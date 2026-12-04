@@ -89,6 +89,7 @@ QString levelDisplayName(int level) {
     switch (level) {
     case 1: return QStringLiteral("1 级子节点");
     case 2: return QStringLiteral("2 级及更深");
+    case 3: return QStringLiteral("概要节点");
     default: return QStringLiteral("根节点");
     }
 }
@@ -210,6 +211,7 @@ void MindMapSettingsDialog::buildUi() {
     m_levelScope->addItem(QStringLiteral("根节点"), QStringLiteral("root"));
     m_levelScope->addItem(QStringLiteral("1 级"), QStringLiteral("firstChild"));
     m_levelScope->addItem(QStringLiteral("2 级+"), QStringLiteral("deeper"));
+    m_levelScope->addItem(QStringLiteral("概要"), QStringLiteral("summary"));
     // 层级选择器不再放在页头：它只作用于节点/段落两页的样式字段，
     // 而节点页里彩虹分支这类内容与层级无关，摆在页头会把两者混成一件事。
     contentLayout->addLayout(headerLayout);
@@ -319,7 +321,7 @@ void MindMapSettingsDialog::buildUi() {
 
     connect(m_textColor, &ColorField::colorChanged, this, [this](const QColor& color) {
         if (m_updating) return;
-        if (m_editStyles.rainbow.enabled) {
+        if (rainbowEditing()) {
             MindMapRainbowBranchStyle override = currentBranchOverride();
             override.hasText = true;
             override.textColor = color;
@@ -331,7 +333,7 @@ void MindMapSettingsDialog::buildUi() {
     });
     connect(m_fillColor, &ColorField::colorChanged, this, [this](const QColor& color) {
         if (m_updating) return;
-        if (m_editStyles.rainbow.enabled) {
+        if (rainbowEditing()) {
             MindMapRainbowBranchStyle override = currentBranchOverride();
             override.hasFill = true;
             override.fillColor = color;
@@ -354,7 +356,7 @@ void MindMapSettingsDialog::buildUi() {
     });
     connect(m_borderColor, &ColorField::colorChanged, this, [this](const QColor& color) {
         if (m_updating) return;
-        if (m_editStyles.rainbow.enabled) {
+        if (rainbowEditing()) {
             MindMapRainbowBranchStyle override = currentBranchOverride();
             override.hasBorder = true;
             override.borderColor = color;
@@ -376,7 +378,7 @@ void MindMapSettingsDialog::buildUi() {
     });
     connect(m_borderFollow, &QToolButton::toggled, this, [this](bool checked) {
         if (m_updating) return;
-        if (m_editStyles.rainbow.enabled) {
+        if (rainbowEditing()) {
             // 彩虹下"跟随填充"是这条分支自己的一个开关：勾上以后边框就等于该分支的填充色。
             // 它必须作为覆盖存下来，否则界面勾上了、画布上却仍然画派生边框色——
             // 表现出来就是"点了不变蓝、再点也取消不掉"。
@@ -610,6 +612,7 @@ QWidget* MindMapSettingsDialog::buildParagraphPage() {
     m_levelScopeParagraph->addItem(QStringLiteral("根节点"), QStringLiteral("root"));
     m_levelScopeParagraph->addItem(QStringLiteral("1 级"), QStringLiteral("firstChild"));
     m_levelScopeParagraph->addItem(QStringLiteral("2 级+"), QStringLiteral("deeper"));
+    m_levelScopeParagraph->addItem(QStringLiteral("概要"), QStringLiteral("summary"));
     auto* levelRow = new QWidget(page);
     auto* levelRowLayout = new QHBoxLayout(levelRow);
     levelRowLayout->setContentsMargins(0, 0, 0, 0);
@@ -834,12 +837,15 @@ void MindMapSettingsDialog::refreshRainbowChrome() {
 
     // 三个颜色角色跟着开关搬家。彩虹开启时它们编辑的是"选中分支"的派生色，
     // 因此必须保持可编辑——灰掉会让人以为改不了。
-    moveColorRolesIntoRainbow(enabled);
+    // 搬到彩虹卡里的只有「真正吃彩虹的那几层」。概要层级不吃彩虹，
+    // 它的三个颜色字段应该留在节点外观卡里按层级样式编辑。
+    const bool rainbowForLevel = rainbowEditing();
+    moveColorRolesIntoRainbow(rainbowForLevel);
     if (m_fillColor) m_fillColor->setEnabled(true);
     if (m_borderColor) {
         // 彩虹下"跟随填充"是分支自己的开关，判断依据必须是派生后的样式。
         const bool followsFill =
-            enabled ? m_editStyles.rainbow
+            rainbowForLevel ? m_editStyles.rainbow
                           .styleFor(currentStyle(), m_rainbowSelectedBranch, levelIndex())
                           .borderFollowsFill
                     : currentStyle().borderFollowsFill;
@@ -856,7 +862,7 @@ void MindMapSettingsDialog::refreshRainbowChrome() {
 
     refreshRainbowSwatches();
     refreshRainbowPreset();
-    if (enabled) {
+    if (rainbowForLevel) {
         refreshRainbowStyleFields();
     } else if (m_fillColor && m_borderColor && m_textColor) {
         // 搬家只换了父容器，字段里还留着刚才那个分支的派生色。关掉彩虹后必须
@@ -905,7 +911,7 @@ void MindMapSettingsDialog::moveColorRolesIntoRainbow(bool intoRainbow) {
 }
 
 void MindMapSettingsDialog::refreshRainbowStyleFields() {
-    if (!m_editStyles.rainbow.enabled) return;
+    if (!rainbowEditing()) return;
     if (!m_fillColor || !m_borderColor || !m_textColor) return;
 
     // 预览与画布用同一套派生规则，这里也照抄一遍，保证字段显示的颜色就是画布上的颜色。
@@ -1537,18 +1543,28 @@ int MindMapSettingsDialog::levelIndex() const {
     const QString key = levelKey();
     if (key == QLatin1String("firstChild")) return 1;
     if (key == QLatin1String("deeper")) return 2;
+    if (key == QLatin1String("summary")) return 3;
     return 0;
+}
+
+bool MindMapSettingsDialog::rainbowEditing() const {
+    // 概要节点不参与彩虹分支配色（见 MindMapNode::styleForCurrentLevel），
+    // 所以它这一层永远走「层级样式」那套字段。
+    if (levelKey() == QLatin1String("summary")) return false;
+    return m_editStyles.rainbow.enabled;
 }
 
 MindMapStyle& MindMapSettingsDialog::currentStyle() {
     if (levelKey() == QLatin1String("firstChild")) return m_editStyles.firstChild;
     if (levelKey() == QLatin1String("deeper")) return m_editStyles.deeper;
+    if (levelKey() == QLatin1String("summary")) return m_editStyles.summary;
     return m_editStyles.root;
 }
 
 const MindMapStyle& MindMapSettingsDialog::currentStyle() const {
     if (levelKey() == QLatin1String("firstChild")) return m_editStyles.firstChild;
     if (levelKey() == QLatin1String("deeper")) return m_editStyles.deeper;
+    if (levelKey() == QLatin1String("summary")) return m_editStyles.summary;
     return m_editStyles.root;
 }
 
@@ -1604,7 +1620,8 @@ void MindMapSettingsDialog::refreshPreview() {
     if (!m_preview) return;
     m_preview->setStyles(m_editStyles);
     m_preview->setActiveLevel(levelIndex());
-    const bool rainbow = m_editStyles.rainbow.enabled;
+    // 概要层级不吃彩虹，预览里也不该画彩虹面板——否则用户会以为调的是分支色。
+    const bool rainbow = rainbowEditing();
     m_preview->setRainbowPreview(m_editStyles.rainbow);
     m_preview->setRainbowSelectedBranch(m_rainbowSelectedBranch);
     if (m_previewLevelLabel) {

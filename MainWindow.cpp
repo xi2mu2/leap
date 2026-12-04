@@ -408,12 +408,16 @@ MainWindow::MainWindow(QWidget* parent)
     // --- 【新增】同级节点 / 子节点按钮（始终显示）---
     m_addSiblingBtn = new IconTextButton("sibling", "同级", 22, 10);
     m_addChildBtn = new IconTextButton("child", "子节点", 22, 10);
+    m_addSummaryBtn = new IconTextButton("summary", "概要", 22, 10);
     m_addSiblingBtn->setToolTip("添加同级节点 (Enter)");
     m_addChildBtn->setToolTip("添加子节点 (Tab)");
+    m_addSummaryBtn->setToolTip("为选中的多个节点添加概要");
     connect(m_addSiblingBtn, &QToolButton::clicked, this, &MainWindow::onAddSibling);
     connect(m_addChildBtn, &QToolButton::clicked, this, &MainWindow::onAddChild);
+    connect(m_addSummaryBtn, &QToolButton::clicked, this, &MainWindow::onAddSummary);
     m_toolbarLayout->addWidget(m_addSiblingBtn);
     m_toolbarLayout->addWidget(m_addChildBtn);
+    m_toolbarLayout->addWidget(m_addSummaryBtn);
 
     // --- 【新增】整理按钮 ---
     // 整理功能保留，但入口仅使用 Ctrl+Shift+A。
@@ -1111,6 +1115,17 @@ void MainWindow::onAddChild() {
     }
 }
 
+// 【新增】为选中的多个节点创建概要
+void MainWindow::onAddSummary() {
+    if (!m_view || !m_scene) return;
+    // 先结束编辑：创建概要要读节点的最终尺寸，编辑中的尺寸是临时的。
+    for (auto* item : m_scene->items()) {
+        if (auto* node = dynamic_cast<MindMapNode*>(item)) {
+            if (node->isEditing()) node->finishEdit();
+        }
+    }
+    m_view->createSummaryFromSelection();
+}
 // 【新增】整理布局（全局重排）
 void MainWindow::onArrange() {
     MindMapNode* root = findRoot();
@@ -1163,6 +1178,8 @@ void MainWindow::openSettingsAtPage(int pageIndex) {
         // 重建布局时一次性弹回；下面的 rootOffset 补偿已经把视觉接住了。
         root->layoutTree(0, 0);
         root->adjustLayout();
+        // adjustLayout 可能再移动整棵子树，概要几何必须在最终位置上重算。
+        root->updateAllSummaryGeometry();
         // adjustLayout 可能再次移动整棵子树，必须在最终位置上重建连线。
         root->clearEdges();
         root->updateAllEdges();
@@ -1519,6 +1536,8 @@ bool MainWindow::performOpen(const QString& filePath) {
             if (previousRoot) {
                 previousRoot->layoutTree(0, 0);
                 previousRoot->adjustLayout();
+                // adjustLayout 可能再移动整棵子树，概要几何必须在最终位置上重算。
+                previousRoot->updateAllSummaryGeometry();
                 previousRoot->updateAllEdges();
                 previousRoot->setNodeSelected(true);
             }
@@ -1590,6 +1609,8 @@ bool MainWindow::performOpen(const QString& filePath) {
     QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents);
     root->layoutTree(0, 0);
     root->adjustLayout();
+    // adjustLayout 可能再移动整棵子树，概要几何必须在最终位置上重算。
+    root->updateAllSummaryGeometry();
     root->updateAllEdges();
     root->setNodeSelected(true);
     reportProgress({MindMapIO::LoadProgress::Stage::Finalizing, 1, 1,
@@ -2299,6 +2320,8 @@ bool MainWindow::performImportMermaid(const QString& filePath) {
             if (previousRoot) {
                 previousRoot->layoutTree(0, 0);
                 previousRoot->adjustLayout();
+                // adjustLayout 可能再移动整棵子树，概要几何必须在最终位置上重算。
+                previousRoot->updateAllSummaryGeometry();
                 previousRoot->updateAllEdges();
                 previousRoot->setNodeSelected(true);
             }
@@ -2318,6 +2341,8 @@ bool MainWindow::performImportMermaid(const QString& filePath) {
     }
     root->layoutTree(0, 0);
     root->adjustLayout();
+    // adjustLayout 可能再移动整棵子树，概要几何必须在最终位置上重算。
+    root->updateAllSummaryGeometry();
     root->updateAllEdges();
     root->setNodeSelected(true);
 
@@ -2483,6 +2508,8 @@ bool MainWindow::replaceDocumentWithJson(const QJsonObject& rootJson, const QStr
             if (previousRoot) {
                 previousRoot->layoutTree(0, 0);
                 previousRoot->adjustLayout();
+                // adjustLayout 可能再移动整棵子树，概要几何必须在最终位置上重算。
+                previousRoot->updateAllSummaryGeometry();
                 previousRoot->updateAllEdges();
                 previousRoot->setNodeSelected(true);
             }
@@ -2502,6 +2529,8 @@ bool MainWindow::replaceDocumentWithJson(const QJsonObject& rootJson, const QStr
     }
     root->layoutTree(0, 0);
     root->adjustLayout();
+    // adjustLayout 可能再移动整棵子树，概要几何必须在最终位置上重算。
+    root->updateAllSummaryGeometry();
     root->updateAllEdges();
     root->setNodeSelected(true);
 
@@ -2784,6 +2813,8 @@ void MainWindow::setupDefaultTree() {
 
     root->layoutTree(0, 0);
     root->adjustLayout();
+    // adjustLayout 可能再移动整棵子树，概要几何必须在最终位置上重算。
+    root->updateAllSummaryGeometry();
     root->updateAllEdges();
     root->setNodeSelected(true);
     m_view->centerOn(root);

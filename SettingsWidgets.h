@@ -115,7 +115,7 @@ public:
     explicit StylePreviewWidget(QWidget* parent = nullptr);
 
     void setStyles(const MindMapLevelStyles& styles);
-    void setActiveLevel(int level); // 0 根节点，1 一级，2 二级及更深
+    void setActiveLevel(int level); // 0 根节点，1 一级，2 二级及更深，3 概要
     void setAccentColor(const QColor& color);
     void setConnectorColor(const QColor& color);
     // 彩虹分支预览：每个分支一行，左格是 1 级饱和色，右格是同色系的 2 级浅色。

@@ -14,6 +14,15 @@ class QGraphicsScene;
 class QUndoStack;
 class MindMapView;
 class MindMapHoverTracker;
+class MindMapSummaryItem;
+
+// 节点角色：普通主题节点 / 概要节点。
+// 概要节点不进入父节点的 m_children，而是放在父节点的 m_summaries 里，
+// 这样布局、导出、导航、计数都不需要为它加特判。
+enum class NodeRole {
+    Topic,
+    Summary
+};
 
 // ============================================================
 // MindMapNode - 思维导图节点（Block 系统版本）
@@ -32,6 +41,45 @@ public:
 
     MindMapNode* parentNode() const { return m_parent; }
     QVector<MindMapNode*> childNodes() const { return m_children; }
+
+    // ===== 概要节点 =====
+    bool isSummary() const { return m_role == NodeRole::Summary; }
+    NodeRole role() const { return m_role; }
+    void setRole(NodeRole role) { m_role = role; }
+
+    // 挂在父节点上的概要节点（不进 childNodes）。
+    const QVector<MindMapNode*>& summaryNodes() const { return m_summaries; }
+    void addSummary(MindMapNode* summary, int firstIndex, int lastIndex);
+    void removeSummary(MindMapNode* summary);
+
+    // 概要覆盖区间的两端（普通兄弟节点）。索引兜底见 MindMapNode.cpp。
+    void setCoverRange(MindMapNode* first, MindMapNode* last,
+                       int firstIndex, int lastIndex);
+    bool hasCoverRange() const;
+    MindMapNode* coverFirst() const;
+    MindMapNode* coverLast() const;
+    int coverFirstIndex() const;
+    int coverLastIndex() const;
+
+    MindMapSummaryItem* summaryItem() const { return m_summaryItem; }
+    void setSummaryItem(MindMapSummaryItem* item) { m_summaryItem = item; }
+
+    // 区间是否已经空了（覆盖的兄弟全被删掉），命令层据此清理这条概要。
+    bool summaryRangeEmpty() const;
+    // 覆盖的首/末节点本身被移动或删除时，用它们原来的下标把区间收紧。
+    void adoptCoverIndicesFromEndpoints();
+
+    // 概要区间按兄弟下标记录，端点指针只是缓存。兄弟增删会让缓存失效，
+    // 这里按当前下标把端点指针重新对齐；下标越界时置空，避免留下悬空指针。
+    void refreshCoverEndpoints();
+
+    // 重新计算这条概要的作用框、括号与自身位置。由 MindMapView 统一驱动，
+    // 返回值表示几何是否真的发生了变化。rightExtent < 0 时自行扫描区间子树。
+    bool updateSummaryGeometry(qreal rightExtent = -1);
+    // 整棵树（含概要节点自己的子树）的概要几何重算，布局末尾调用一次。
+    void updateAllSummaryGeometry();
+    // 把这条概要的括号/作用框从场景里移除（概要节点析构前调用）。
+    void detachSummaryItem();
 
     // ===== Block 管理 =====
     void addBlock(MindMapBlock* block, int index = -1); // index=-1 表示末尾
@@ -101,6 +149,7 @@ public:
     void focusNextBlock();
     void cancelEdit();
     bool isEditing() const { return m_isEditing; }
+    bool isHovered() const { return m_isHovered; }
 
     // ===== 展开 / 折叠 =====
     void setExpanded(bool expanded);
@@ -140,6 +189,13 @@ public:
     // ===== 撤销/恢复 =====
     static QUndoStack* s_undoStack;
     static void setUndoStack(QUndoStack* stack) { s_undoStack = stack; }
+
+    // ===== 存活登记 =====
+    // 视图、命令和悬停跟踪器都会跨事件保存节点裸指针（拖动中的节点、悬停目标、
+    // 概要作用框的端点缓存等）。节点可能在撤销、删除或清场景时被销毁，而这些
+    // 持有方往往只拿到一个指针，无法判断它是否还活着——直接解引用就是闪退。
+    // 这里给所有 MindMapNode 做一张全局存活表，让持有方解引用前能先问一句。
+    static bool isLive(const MindMapNode* node);
 
     // ===== 剪贴板 =====
     static QJsonObject s_clipboardData;
@@ -193,6 +249,11 @@ public:
     MindMapNode* styleRoot() const;
     int styleLevel() const;
     MindMapStyle styleForCurrentLevel() const;
+    // 当前已经刷到节点上的颜色（含填充 / 边框 / 字色），用于校验「样式是否真的落到了节点上」。
+    // styleForCurrentLevel() 是按父链实时算的，刷没刷对它都返回同一份，不能用来测回退。
+    QColor appliedFillColor() const { return m_fillColor; }
+    QColor appliedBorderColor() const { return m_borderColor; }
+    QColor appliedTextColor() const { return m_textColor; }
     void applyStyle(const MindMapStyle& style, bool updateText = true,
                     bool respectExplicitTextFormats = false);
     void applyLevelStyles(const MindMapLevelStyles& styles);
@@ -272,6 +333,8 @@ public:
     // 成员变量
     MindMapNode* m_parent;
     QVector<MindMapNode*> m_children;
+    // 概要节点单独存放，不参与任何普通子树遍历。
+    QVector<MindMapNode*> m_summaries;
     QVector<QGraphicsLineItem*> m_edgeItems;
 
     QVector<MindMapBlock*> m_blocks;
@@ -311,6 +374,15 @@ private:
 
     MindMapHoverTracker* m_hoverOwner = nullptr;
     void layoutTreeRecursive(qreal x, qreal y);
+
+    NodeRole m_role = NodeRole::Topic;
+    // 覆盖区间两端。优先用指针，失效时回退到建库时记下的兄弟下标。
+    MindMapNode* m_coverFirst = nullptr;
+    MindMapNode* m_coverLast = nullptr;
+    int m_coverFirstIndex = -1;
+    int m_coverLastIndex = -1;
+    MindMapSummaryItem* m_summaryItem = nullptr;
+
     MindMapNodeSizeCache m_nodeSizeCache;
     QJsonObject m_serializationCache;
     bool m_hasSerializationCache = false;

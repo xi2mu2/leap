@@ -3,6 +3,7 @@
 #include <algorithm>
 #include "MindMapNode.h"
 #include "MindMapImageItem.h"
+#include "MindMapSummaryItem.h"
 #include "MindMapBlock.h"
 #include "MindMapCommands.h"
 #include "MindMapIO.h"
@@ -281,10 +282,57 @@ void MindMapView::resetStateForSceneChange() {
     m_resizeEdge = 0;
     m_dragging = false;
     m_rightDragReported = false;
+    // 概要作用框的两条反向裸指针也必须一起失效：
+    // 场景会被整体 clear()，作用框图元和概要节点都会在这次清理中消失，
+    // 之后再有人用这两个指针就是访问已释放内存（打开/替换文档后一晃鼠标即闪退）。
+    cancelSummaryBoundaryDrag();
+    m_hoveredCoverItem = nullptr;
 }
 
 void MindMapView::resetForSceneChange() {
     resetStateForSceneChange();
+}
+
+void MindMapView::forgetNode(MindMapNode* node) {
+    if (!node) return;
+    // 该节点已进入析构流程：凡是本视图为它保留的交互态都要就地作废，
+    // 否则后续的 mouseMove / mouseRelease / undo 会继续解引用它。
+    if (m_summaryBoundaryNode == node) {
+        cancelSummaryBoundaryDrag();
+    }
+    if (m_clickCandidateNode == node) {
+        m_clickCandidateNode = nullptr;
+        m_dragCandidate = false;
+    }
+    if (m_draggedNode == node) {
+        m_draggedNode = nullptr;
+        m_dragging = false;
+        m_isDraggingNode = false;
+    }
+    if (m_dropTargetNode == node) {
+        m_dropTargetNode = nullptr;
+        m_dropInsertIndex = -1;
+    }
+    if (m_resizingNode == node) {
+        m_resizingNode = nullptr;
+        m_isResizingNode = false;
+        m_resizeEdge = 0;
+    }
+    if (!m_multiDragNodes.isEmpty()) {
+        for (int i = m_multiDragNodes.size() - 1; i >= 0; --i) {
+            if (m_multiDragNodes.at(i) != node) continue;
+            m_multiDragNodes.remove(i);
+            if (i < m_multiDragStartPositions.size()) m_multiDragStartPositions.remove(i);
+        }
+    }
+    // 框选矩形/拖拽指示器里不会存节点指针，无需处理。
+}
+
+void MindMapView::forgetSummaryItem(MindMapSummaryItem* item) {
+    if (!item) return;
+    if (m_hoveredCoverItem == item) {
+        m_hoveredCoverItem = nullptr;
+    }
 }
 
 void MindMapView::paintEvent(QPaintEvent* event) {
@@ -352,6 +400,198 @@ QVector<MindMapNode*> MindMapView::selectedRootNodes() const {
 MindMapNode* MindMapView::firstSelectedNode() const {
     QVector<MindMapNode*> nodes = selectedNodes();
     return nodes.isEmpty() ? nullptr : nodes.first();
+}
+
+// ===== 概要节点 =====
+
+// 概要的覆盖区间以兄弟下标表达，所以「父节点必须同一个」是硬性前提：
+// 父节点不同就没有可以承载区间的兄弟列表。
+bool MindMapView::canCreateSummary() const {
+    const QVector<MindMapNode*> roots = selectedRootNodes();
+    if (roots.isEmpty()) return false;
+
+    MindMapNode* parent = nullptr;
+    for (MindMapNode* node : roots) {
+        if (!node) return false;
+        // 概要节点自己不能再被概要；它也不在父节点的 childNodes 里，取不到下标。
+        if (node->isSummary()) return false;
+        MindMapNode* nodeParent = node->parentNode();
+        if (!nodeParent) return false;
+        if (!parent) parent = nodeParent;
+        else if (parent != nodeParent) return false;
+    }
+    if (!parent) return false;
+
+    const QVector<MindMapNode*> siblings = parent->childNodes();
+    int first = -1;
+    int last = -1;
+    for (MindMapNode* node : roots) {
+        const int index = siblings.indexOf(node);
+        if (index < 0) return false;
+        if (first < 0 || index < first) first = index;
+        if (last < 0 || index > last) last = index;
+    }
+    if (first < 0 || last < 0) return false;
+
+    // 与同父节点上已有概要完全相同的区间不允许重复创建。
+    for (MindMapNode* summary : parent->summaryNodes()) {
+        if (!summary) continue;
+        if (summary->coverFirstIndex() == first && summary->coverLastIndex() == last) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// 返回新建的概要节点；不满足条件时返回 nullptr 且不改动任何状态。
+MindMapNode* MindMapView::createSummaryFromSelection() {
+    if (!canCreateSummary() || !scene()) return nullptr;
+
+    const QVector<MindMapNode*> roots = selectedRootNodes();
+    MindMapNode* parent = roots.first()->parentNode();
+    const QVector<MindMapNode*> siblings = parent->childNodes();
+    int first = -1;
+    int last = -1;
+    for (MindMapNode* node : roots) {
+        const int index = siblings.indexOf(node);
+        if (index < 0) return nullptr;
+        if (first < 0 || index < first) first = index;
+        if (last < 0 || index > last) last = index;
+    }
+    if (first < 0 || last < 0) return nullptr;
+
+    if (MindMapNode::s_undoStack) {
+        auto* command = new AddSummaryCommand(parent, first, last, scene());
+        MindMapNode* created = command->summaryNode();
+        MindMapNode::s_undoStack->push(command);
+        return created;
+    }
+
+    auto* summary = new MindMapNode(QString(), nullptr);
+    parent->addSummary(summary, first, last);
+    if (!summary->scene()) scene()->addItem(summary);
+    for (MindMapNode* child : summary->childNodes()) {
+        if (!child->scene()) scene()->addItem(child);
+    }
+    clearNodeSelection();
+    summary->setNodeSelected(true);
+    relayout(parent->getRoot());
+    scene()->update();
+    ensureNodeVisible(summary);
+    return summary;
+}
+
+// 把鼠标处的场景 y 落到「离它最近的兄弟节点」的下标上。
+int MindMapView::summaryBoundaryIndexAt(MindMapNode* parent, qreal sceneY) const {
+    if (!parent) return -1;
+    const QVector<MindMapNode*> siblings = parent->childNodes();
+    if (siblings.isEmpty()) return -1;
+
+    int best = -1;
+    qreal bestDistance = 0;
+    for (int i = 0; i < siblings.size(); ++i) {
+        const QRectF rect = siblings.at(i)->mapRectToScene(siblings.at(i)->rect());
+        qreal distance = 0;
+        if (sceneY < rect.top()) distance = rect.top() - sceneY;
+        else if (sceneY > rect.bottom()) distance = sceneY - rect.bottom();
+        if (best < 0 || distance < bestDistance) {
+            best = i;
+            bestDistance = distance;
+            if (distance <= 0) break;
+        }
+    }
+    return best;
+}
+
+// 拖动过程中只改两端端点并就地重算这一条概要，不触发整棵树重新布局，
+// 这样高频 mouseMove 也不会掉帧；松手时才 push 命令做一次正式重排。
+void MindMapView::updateSummaryBoundaryDrag(const QPointF& scenePos) {
+    if (!m_summaryBoundaryNode) return;
+    // 拖动过程中用户可能按 Ctrl+Z / 删除节点，概要节点可能已经不在了；
+    // 先确认它还挂在当前场景里，再继续用它算下标。
+    if (!scene() || m_summaryBoundaryNode->scene() != scene()) {
+        cancelSummaryBoundaryDrag();
+        return;
+    }
+    MindMapNode* parent = m_summaryBoundaryNode->parentNode();
+    if (!parent) {
+        cancelSummaryBoundaryDrag();
+        return;
+    }
+
+    const int index = summaryBoundaryIndexAt(parent, scenePos.y());
+    if (index < 0) return;
+
+    int first = m_summaryBoundaryNode->coverFirstIndex();
+    int last = m_summaryBoundaryNode->coverLastIndex();
+    if (m_summaryBoundaryEdge == 1) first = index;
+    else if (m_summaryBoundaryEdge == 2) last = index;
+    else return;
+
+    // 上下边界不能交叉：框内至少要留一个节点。
+    if (first > last) {
+        if (m_summaryBoundaryEdge == 1) first = last;
+        else last = first;
+    }
+    if (first == m_summaryBoundaryNode->coverFirstIndex() &&
+        last == m_summaryBoundaryNode->coverLastIndex()) {
+        return;
+    }
+
+    const QVector<MindMapNode*> siblings = parent->childNodes();
+    if (first < 0 || last >= siblings.size()) return;
+    m_summaryBoundaryNode->setCoverRange(siblings.at(first), siblings.at(last), first, last);
+    parent->updateAllSummaryGeometry();
+    if (scene()) scene()->update();
+}
+
+void MindMapView::cancelSummaryBoundaryDrag() {
+    m_summaryBoundaryNode = nullptr;
+    m_summaryBoundaryEdge = 0;
+    m_summaryBoundaryStartFirst = -1;
+    m_summaryBoundaryStartLast = -1;
+}
+
+// 鼠标停在作用框上下边界上时把作用框显示成虚线，提示这里可以拖。
+// 只看鼠标附近很小的一片区域，并且只有概要节点已选中或已悬停时才画。
+void MindMapView::updateSummaryCoverHover(const QPoint& viewportPos) {
+    MindMapSummaryItem* hovered = nullptr;
+    if (scene()) {
+        const QPointF scenePos = mapToScene(viewportPos);
+        const qreal reach = 8.0;
+        const QRectF probe(scenePos.x() - reach, scenePos.y() - reach,
+                           reach * 2.0, reach * 2.0);
+        for (auto* item : scene()->items(probe, Qt::IntersectsItemBoundingRect)) {
+            auto* summaryItem = dynamic_cast<MindMapSummaryItem*>(item);
+            if (!summaryItem) continue;
+            MindMapNode* summaryNode = summaryItem->summaryNode();
+            if (!summaryNode) continue;
+            if (!summaryNode->scene()) continue;
+            if (summaryItem->hitTestBoundary(scenePos) == 0) continue;
+            if (!summaryNode->isNodeSelected() && !summaryNode->isHovered()) continue;
+            hovered = summaryItem;
+            break;
+        }
+    }
+    // m_hoveredCoverItem 可能是上一轮遗留的裸指针：场景被整体 clear()（清空文档、
+    // 插件替换文档）或概要节点被删除时，作用框图元已经销毁了。
+    // 解引用前先用存活登记确认，避免在这里 setCoverHovered 写已释放内存。
+    if (m_hoveredCoverItem && !MindMapSummaryItem::isLive(m_hoveredCoverItem)) {
+        m_hoveredCoverItem = nullptr;
+    }
+    const bool changed = (hovered != m_hoveredCoverItem);
+    if (changed) {
+        if (m_hoveredCoverItem) m_hoveredCoverItem->setCoverHovered(false);
+        m_hoveredCoverItem = hovered;
+        if (m_hoveredCoverItem) m_hoveredCoverItem->setCoverHovered(true);
+    }
+    // 光标每次移动都按当前状态重设：上面那条「节点宽度边缘」分支每帧都可能
+    // 先把光标写成 Arrow，只判断变化会让这里的光标再也恢复不回来。
+    if (m_hoveredCoverItem) {
+        viewport()->setCursor(Qt::SizeVerCursor);
+    } else if (changed && !m_dragging) {
+        viewport()->setCursor(Qt::ArrowCursor);
+    }
 }
 
 void MindMapView::copySelectedNodesToClipboard() {
@@ -435,7 +675,15 @@ void MindMapView::deleteSelectedNodes() {
         for (MindMapNode* node : removableNodes) {
             MindMapNode* parent = node->parentNode();
             if (!parent) continue;
-            parent->removeChild(node);
+            if (node->isSummary()) {
+                // 概要节点不在 parent->m_children 里，removeChild 对它是无效操作
+                // （会把 m_summaries 里的条目留下、作用框图元也留在场景里），
+                // 必须走 removeSummary + detachSummaryItem。
+                parent->removeSummary(node);
+                node->detachSummaryItem();
+            } else {
+                parent->removeChild(node);
+            }
             if (node->scene()) scene()->removeItem(node);
             node->setNodeSelected(false);
             MindMapNode* root = parent->getRoot();
@@ -701,6 +949,8 @@ void MindMapView::relayoutKeepingViewport(MindMapNode* root) {
     root->clearEdges();
     root->layoutTree(0, 0);
     root->adjustLayout();
+    // 目录坐标定稿后再定位概要节点，最后画连线。
+    root->updateAllSummaryGeometry();
     root->updateAllEdges();
 
     // 场景矩形可能因此变大（只扩不缩），这步会重设 sceneRect 并尽量保持视野中心。
@@ -966,6 +1216,34 @@ void MindMapView::mousePressEvent(QMouseEvent* event) {
         }
     }
 
+    // 概要作用框的上下边界：必须在「点空白启动框选」之前拦截，
+    // 因为作用框本身不接收鼠标事件，itemAt() 在这里返回的是空。
+    for (auto* item : scene()->items(scenePos)) {
+        auto* summaryItem = dynamic_cast<MindMapSummaryItem*>(item);
+        if (!summaryItem) continue;
+        MindMapNode* summaryNode = summaryItem->summaryNode();
+        if (!summaryNode || !summaryNode->scene()) continue;
+        const int edge = summaryItem->hitTestBoundary(scenePos);
+        if (edge == 0) continue;
+        // 作用框平时是隐藏的，只有概要节点被选中（实线）或鼠标停在概要节点上
+        // （虚线）时才看得到边界，那时才允许拖。
+        if (!summaryNode->isNodeSelected() && !summaryNode->isHovered()) continue;
+        for (auto* other : scene()->items()) {
+            if (auto* otherNode = dynamic_cast<MindMapNode*>(other)) {
+                if (otherNode != summaryNode) otherNode->setNodeSelected(false);
+            }
+        }
+        summaryNode->setNodeSelected(true);
+        resetDragState();
+        m_summaryBoundaryNode = summaryNode;
+        m_summaryBoundaryEdge = edge;
+        m_summaryBoundaryStartFirst = summaryNode->coverFirstIndex();
+        m_summaryBoundaryStartLast = summaryNode->coverLastIndex();
+        viewport()->setCursor(Qt::SizeVerCursor);
+        event->accept();
+        return;
+    }
+
     // 检查是否点击了某个节点的指示器
     for (auto* item : scene()->items(scenePos)) {
         if (auto* node = dynamic_cast<MindMapNode*>(item)) {
@@ -1145,7 +1423,9 @@ void MindMapView::mousePressEvent(QMouseEvent* event) {
 
 
     // 为子节点（非根节点）启动拖拽候选
-    if (clickedNode && !clickedNode->isEditing() && clickedNode->parentNode() && !onChildItem) {
+    // 概要节点的位置由作用框决定，不能像普通节点那样拖动重排。
+    if (clickedNode && !clickedNode->isEditing() && !clickedNode->isSummary() &&
+        clickedNode->parentNode() && !onChildItem) {
         if (!clickedNode->isNodeSelected()) {
             for (auto* other : scene()->items()) {
                 if (auto* otherNode = dynamic_cast<MindMapNode*>(other)) {
@@ -1161,6 +1441,11 @@ void MindMapView::mousePressEvent(QMouseEvent* event) {
         m_multiDragNodes.clear();
         const auto selection = selectedNodes();
         for (MindMapNode* selected : selection) {
+            // 概要节点不是父节点的普通子节点，它靠 m_summaries 挂载、靠覆盖区间
+            // 定位；一旦混进 MultiReparentCommand 就会被当成普通子节点挪到别的
+            // 父节点下，同时残留在原父节点的 m_summaries 里，之后整树重排或
+            // 析构时就会双删。所以这里必须把它排除在批量拖拽之外。
+            if (selected->isSummary()) continue;
             if (selected->parentNode() && !selection.contains(selected->parentNode()))
                 m_multiDragNodes.append(selected);
         }
@@ -1230,7 +1515,9 @@ void MindMapView::mouseMoveEvent(QMouseEvent* event) {
     // QGraphicsItem 维护所属场景指针，直接比较即可；不要在每个
     // mouseMove 中调用 scene()->items() 扫描整张思维导图。
     auto nodeInCurrentScene = [this](MindMapNode* node) {
-        return node && scene() && node->scene() == scene();
+        // 先问存活登记：节点可能已经在撤销/删除中被销毁，
+        // 那时连 node->scene() 都是对已释放内存的读取。
+        return MindMapNode::isLive(node) && scene() && node->scene() == scene();
     };
     if (m_isResizingNode && m_resizingNode && !nodeInCurrentScene(m_resizingNode)) {
         m_isResizingNode = false;
@@ -1244,6 +1531,16 @@ void MindMapView::mouseMoveEvent(QMouseEvent* event) {
         m_dropTargetNode = nullptr;
         m_dropInsertIndex = -1;
         updateDropIndicator();
+    }
+    if (m_summaryBoundaryNode && !nodeInCurrentScene(m_summaryBoundaryNode)) {
+        cancelSummaryBoundaryDrag();
+    }
+    // 拖动作用框上下边界：只改两端端点并就地重算这条概要的几何。
+    if (m_summaryBoundaryNode && m_summaryBoundaryEdge != 0) {
+        updateSummaryBoundaryDrag(mapToScene(event->pos()));
+        viewport()->setCursor(Qt::SizeVerCursor);
+        event->accept();
+        return;
     }
 
     if (m_isResizingNode && m_resizingNode) {
@@ -1453,6 +1750,9 @@ void MindMapView::mouseMoveEvent(QMouseEvent* event) {
         }
     }
 
+    // 概要作用框的边界悬停反馈：放在上面之后，纵向光标不会被 ArrowCursor 覆盖。
+    updateSummaryCoverHover(event->pos());
+
     {
         PerformanceMetrics::ScopedTimer stateTimer(PerformanceMetrics::Stage::HoverStateUpdate);
         m_hoverTracker.update(scene(), hoverScenePos, nearbyItems);
@@ -1464,7 +1764,9 @@ void MindMapView::mouseReleaseEvent(QMouseEvent* event) {
     frameLog().noteInput();
     invalidateHoverQueryCache();
     auto nodeInCurrentScene = [this](MindMapNode* node) {
-        return node && scene() && node->scene() == scene();
+        // 先问存活登记：节点可能已经在撤销/删除中被销毁，
+        // 那时连 node->scene() 都是对已释放内存的读取。
+        return MindMapNode::isLive(node) && scene() && node->scene() == scene();
     };
     if ((m_dragCandidate || m_isDraggingNode) && m_draggedNode && !nodeInCurrentScene(m_draggedNode)) {
         resetDragState();
@@ -1478,6 +1780,46 @@ void MindMapView::mouseReleaseEvent(QMouseEvent* event) {
     // 【修改】结束文本块宽度拖拽
     // 【新增】结束节点宽度拖拽
     // 【修改】结束文本块宽度拖拽
+    // 松开鼠标：作用框边界拖拽结束，一次性把整段拖动压成一步撤销。
+    if (m_summaryBoundaryNode && event->button() == Qt::LeftButton) {
+        // 拖动期间可能已经撤销/删除了这个概要节点（Ctrl+Z 是典型场景），
+        // 那就没有「结束拖拽」这回事，直接丢弃本次交互。
+        if (!nodeInCurrentScene(m_summaryBoundaryNode)) {
+            cancelSummaryBoundaryDrag();
+            viewport()->setCursor(Qt::ArrowCursor);
+            if (scene()) scene()->update();
+            event->accept();
+            return;
+        }
+        MindMapNode* summary = m_summaryBoundaryNode;
+        const int oldFirst = m_summaryBoundaryStartFirst;
+        const int oldLast = m_summaryBoundaryStartLast;
+        const int newFirst = summary->coverFirstIndex();
+        const int newLast = summary->coverLastIndex();
+        cancelSummaryBoundaryDrag();
+        viewport()->setCursor(Qt::ArrowCursor);
+        if (oldFirst != newFirst || oldLast != newLast) {
+            if (MindMapNode::s_undoStack) {
+                // 拖动过程中已经实时改过端点，push 前先把端点还原，
+                // 让命令自己的 redo() 去做那一次改动，撤销才能回到拖动前。
+                if (MindMapNode* parent = summary->parentNode()) {
+                    const QVector<MindMapNode*> siblings = parent->childNodes();
+                    if (oldFirst >= 0 && oldLast >= 0 &&
+                        oldFirst < siblings.size() && oldLast < siblings.size()) {
+                        summary->setCoverRange(siblings.at(oldFirst), siblings.at(oldLast),
+                                               oldFirst, oldLast);
+                    }
+                }
+                MindMapNode::s_undoStack->push(new ChangeSummaryRangeCommand(
+                    summary, oldFirst, oldLast, newFirst, newLast));
+            } else if (MindMapNode* root = summary->getRoot()) {
+                relayoutKeepingViewport(root);
+            }
+        }
+        if (scene()) scene()->update();
+        event->accept();
+        return;
+    }
     if (m_isResizingNode && event->button() == Qt::LeftButton) {
         if (m_resizingNode) {
             qreal newWidth = m_resizingNode->rect().width();

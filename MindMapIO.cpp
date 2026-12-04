@@ -31,6 +31,9 @@ static int countNodes(const QJsonObject& obj) {
     for (const auto& child : obj.value("children").toArray()) {
         count += countNodes(child.toObject());
     }
+    for (const auto& summary : obj.value("summaries").toArray()) {
+        count += countNodes(summary.toObject());
+    }
     return count;
 }
 
@@ -157,6 +160,23 @@ QJsonObject MindMapIO::serialize(MindMapNode* root, const QString& idPrefix) {
         children.append(serialize(childNodes[i], childId));
     }
     obj["children"] = children;
+
+    // 概要节点不参与 children，单独存一份；覆盖区间用兄弟下标表示，
+    // 这样结构变化后重新打开文件也能还原到正确的一段。
+    if (!root->summaryNodes().isEmpty()) {
+        QJsonArray summaries;
+        const auto summariesOfNode = root->summaryNodes();
+        for (int i = 0; i < summariesOfNode.size(); ++i) {
+            MindMapNode* summary = summariesOfNode.at(i);
+            if (!summary) continue;
+            QJsonObject summaryObj =
+                serialize(summary, idPrefix + ".s" + QString::number(i + 1));
+            summaryObj["coverFrom"] = summary->coverFirstIndex();
+            summaryObj["coverTo"] = summary->coverLastIndex();
+            summaries.append(summaryObj);
+        }
+        obj["summaries"] = summaries;
+    }
     return obj;
 }
 
@@ -255,6 +275,21 @@ static MindMapNode* deserializeNode(const QJsonObject& obj, QGraphicsScene* scen
         if (child) node->addChild(child);
     }
 
+    // 概要节点必须在 children 全部挂载完之后再建，覆盖区间才解析得到。
+    QJsonArray summaries = obj["summaries"].toArray();
+    for (const auto& summaryVal : summaries) {
+        auto summaryObj = summaryVal.toObject();
+        auto* summary =
+            deserializeNode(summaryObj, scene, progress, totalNodes, currentNode, cancelled);
+        if (cancelled) {
+            delete node;
+            return nullptr;
+        }
+        if (!summary) continue;
+        node->addSummary(summary, summaryObj.value("coverFrom").toInt(-1),
+                         summaryObj.value("coverTo").toInt(-1));
+    }
+
     node->applyStyle(node->styleForCurrentLevel());
 
     // 【新增】恢复用户拖动过的节点宽度
@@ -285,7 +320,7 @@ static void cacheLoadedContent(MindMapNode* node, const QJsonObject& obj) {
     }
     if (compatible) {
         QJsonObject local = obj;
-        for (const char* key : {"id", "version", "children", "expanded", "styles",
+        for (const char* key : {"id", "version", "children", "summaries", "expanded", "styles",
                                 "_copyright", "_timestamp", "_signature"}) {
             local.remove(QLatin1String(key));
         }
@@ -296,7 +331,13 @@ static void cacheLoadedContent(MindMapNode* node, const QJsonObject& obj) {
     for (int i = 0; i < children.size(); ++i) {
         cacheLoadedContent(children[i], sourceChildren[i].toObject());
     }
-    if (node->childNodes().size() != sourceChildren.size()) {
+    const auto summaries = node->summaryNodes();
+    const QJsonArray sourceSummaries = obj.value("summaries").toArray();
+    for (int i = 0; i < summaries.size(); ++i) {
+        cacheLoadedContent(summaries[i], sourceSummaries[i].toObject());
+    }
+    if (node->childNodes().size() != sourceChildren.size() ||
+        node->summaryNodes().size() != sourceSummaries.size()) {
         node->invalidateSerializationCache();
     }
 }
@@ -312,6 +353,13 @@ MindMapNode* MindMapIO::deserialize(const QJsonObject& obj, QGraphicsScene* scen
         if (scene) scene->clear();
         return nullptr;
     }
+    // 反序列化是自底向上建树的：节点在被父节点收养之前就已经刷过一次样式，
+    // 那时 styleRoot() 还指向自己，读到的是默认的层级样式（未开彩虹）。
+    // 整棵树接好之后统一按真实根样式刷一遍，确保概要、彩虹分支这类
+    // 依赖父链的配色和文件里存的 styles 一致。
+    // 必须在 cacheLoadedContent() 之前做：applyLevelStyles 会让根节点的
+    // 序列化缓存失效，放在后面会把刚装好的缓存清掉。
+    if (node) node->applyLevelStyles(node->levelStyles());
     cacheLoadedContent(node, obj);
     return node;
 }

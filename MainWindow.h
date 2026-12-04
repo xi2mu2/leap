@@ -74,6 +74,8 @@ private slots:
     // 【新增】节点操作槽函数
     void onAddSibling();
     void onAddChild();
+    // 【新增】为选中的多个节点创建概要
+    void onAddSummary();
     void onArrange();
     void onSettings();
     // 打开设置并直接停在某一页（插件侧边栏的「管理插件…」用这个）。
@@ -186,6 +188,7 @@ private:
     // 【新增】节点操作按钮（始终显示，在公式按钮和编辑按钮之间）
     IconTextButton* m_addSiblingBtn = nullptr;
     IconTextButton* m_addChildBtn = nullptr;
+    IconTextButton* m_addSummaryBtn = nullptr;
     // 【新增】全局快捷键
     QShortcut* m_insertImageShortcut = nullptr;
     QShortcut* m_insertFormulaShortcut = nullptr;

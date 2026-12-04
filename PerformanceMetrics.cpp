@@ -18,6 +18,7 @@ constexpr std::array<const char*, static_cast<size_t>(Stage::Count)> kStageNames
     "layout.refreshNodeSizes",
     "layout.positions",
     "layout.adjust",
+    "layout.summaryGeometry",
     "hover.query",
     "hover.stateUpdate",
     "edges.clear",

@@ -14,6 +14,7 @@ enum class Stage {
     LayoutNodeSizeRefresh,
     LayoutPositions,
     LayoutAdjust,
+    SummaryGeometry,
     HoverQuery,
     HoverStateUpdate,
     EdgeClear,

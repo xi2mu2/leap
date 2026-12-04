@@ -15,6 +15,8 @@ void MindMapHoverTracker::forgetNode(MindMapNode* node) {
 
 void MindMapHoverTracker::clear(QGraphicsScene* scene) {
     for (MindMapNode* node : m_hoveredNodes) {
+        // isLive 检查发生在解引用之前：m_hoveredNodes 里可能是已经销毁的节点。
+        if (!MindMapNode::isLive(node)) continue;
         bool stillAlive = false;
         if (scene) {
             for (QGraphicsItem* item : scene->items()) {
@@ -49,6 +51,9 @@ void MindMapHoverTracker::update(QGraphicsScene* scene, const QPointF& scenePosi
     QVector<MindMapNode*> processed;
     auto updateNode = [&](MindMapNode* node) {
         if (!node || processed.contains(node)) return;
+        // 节点可能已在撤销/删除中被销毁，此时 node->scene() 本身就是在读
+        // 已释放内存；先查存活登记再碰它。
+        if (!MindMapNode::isLive(node)) return;
         if (node->scene() != scene) return;
         processed.append(node);
 

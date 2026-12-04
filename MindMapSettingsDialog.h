@@ -120,6 +120,9 @@ private:
     void refreshRainbowPreset();
     // 彩虹开启时，三色字段编辑的是"当前选中分支"的派生色，这里按选中项回填。
     void refreshRainbowStyleFields();
+    // 彩虹是否作用于当前编辑的层级。概要节点有自己的样式，永远不受彩虹分支影响，
+    // 否则用户在「概要」层级调色会被悄悄写进某个分支的覆盖里。
+    bool rainbowEditing() const;
     // 三个颜色角色在「节点外观 / 文字」卡与彩虹卡之间搬家。
     void moveColorRolesIntoRainbow(bool intoRainbow);
 

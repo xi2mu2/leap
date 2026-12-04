@@ -10,6 +10,16 @@ class MindMapNode;
 class MindMapBlock;
 class TextBlock;
 
+// 区间被删空后概要必须消失，但撤销时还要能原样回来。
+// 结构性命令在 redo 里删节点之前先按 parent 归组收集，再统一执行清理。
+struct SummaryPrune {
+    MindMapNode* summary = nullptr;
+    MindMapNode* parent = nullptr;
+    int index = -1;
+    int firstIndex = -1;
+    int lastIndex = -1;
+};
+
 // 结构性重排：整棵树回到规范原点 (0, 0) 重新布局。
 // layoutTree() 的 y 参数是「子树顶部」而不是节点自身的 y，所以规范起点只能是
 // (0, 0)；传入 root->pos().y() 会让根节点每次重排都向下累积偏移，而别处的重排
@@ -79,6 +89,12 @@ private:
     int m_index;
     QGraphicsScene* m_scene;
     MindMapNode* m_newSelected;
+    // 删掉的节点可能是某条概要的首/末端点，区间因此变空时概要要一起消失。
+    QVector<SummaryPrune> m_prunes;
+    // 被删的本身就是概要节点时，要走 m_summaries 而不是 m_children。
+    bool m_isSummaryNode = false;
+    int m_summaryFirstIndex = -1;
+    int m_summaryLastIndex = -1;
 };
 
 // 拖拽移动节点
@@ -96,12 +112,15 @@ private:
     MindMapNode* m_newParent;
     int m_newIndex;
     QGraphicsScene* m_scene;
+    // 迁出后旧父节点的概要素可能区间变空，需要跟着一起消失，撤销时再挂回去。
+    QVector<SummaryPrune> m_prunes;
 };
 
 class MultiReparentCommand : public QUndoCommand {
 public:
     MultiReparentCommand(const QVector<MindMapNode*>& nodes,
                          MindMapNode* newParent, int newIndex, QGraphicsScene* scene);
+    ~MultiReparentCommand();
     void undo() override;
     void redo() override;
 
@@ -115,6 +134,8 @@ private:
     MindMapNode* m_newParent = nullptr;
     int m_newIndex = -1;
     QGraphicsScene* m_scene = nullptr;
+    // 多个节点被迁走时，每个旧父节点的概要素都可能区间变空。
+    QVector<SummaryPrune> m_prunes;
 };
 
 // 展开/折叠节点
@@ -329,6 +350,83 @@ private:
     qreal m_newWidth;
     QGraphicsScene* m_scene;
 };
+
+// ===== 概要节点命令 =====
+
+// 从一批被选中的兄弟节点创建一条概要。
+// 构造时就地建好概要节点并挂到父节点上（QUndoStack::push 会立刻再调一次 redo，
+// 所以和别的命令一样用 m_skipInitialRedo 跳过首次）。
+class AddSummaryCommand : public QUndoCommand {
+public:
+    AddSummaryCommand(MindMapNode* parent, int firstIndex, int lastIndex, QGraphicsScene* scene);
+    ~AddSummaryCommand();
+    void undo() override;
+    void redo() override;
+
+    MindMapNode* summaryNode() const { return m_summary; }
+
+private:
+    MindMapNode* m_parent = nullptr;
+    MindMapNode* m_summary = nullptr;
+    int m_firstIndex = -1;
+    int m_lastIndex = -1;
+    QGraphicsScene* m_scene = nullptr;
+    MindMapNode* m_prevSelected = nullptr;
+    bool m_ownsNode = false;
+    bool m_skipInitialRedo = false;
+};
+
+// 拖动作用框上下边界改变概要覆盖范围。
+// 拖动过程中先用 applyRange() 实时预览，松手才 push 到撤销栈。
+class ChangeSummaryRangeCommand : public QUndoCommand {
+public:
+    ChangeSummaryRangeCommand(MindMapNode* summary, int oldFirst, int oldLast,
+                              int newFirst, int newLast);
+    void undo() override;
+    void redo() override;
+
+    int oldFirst() const { return m_oldFirst; }
+    int oldLast() const { return m_oldLast; }
+    int newFirst() const { return m_newFirst; }
+    int newLast() const { return m_newLast; }
+
+private:
+    MindMapNode* m_summary = nullptr;
+    int m_oldFirst = -1;
+    int m_oldLast = -1;
+    int m_newFirst = -1;
+    int m_newLast = -1;
+};
+
+// 删除一条概要（Delete 键作用在概要节点上，或区间被删空时的自动清理）。
+class RemoveSummaryCommand : public QUndoCommand {
+public:
+    RemoveSummaryCommand(MindMapNode* summary, QGraphicsScene* scene);
+    ~RemoveSummaryCommand();
+    void undo() override;
+    void redo() override;
+
+private:
+    MindMapNode* m_summary = nullptr;
+    MindMapNode* m_parent = nullptr;
+    int m_index = -1;
+    int m_firstIndex = -1;
+    int m_lastIndex = -1;
+    QGraphicsScene* m_scene = nullptr;
+    MindMapNode* m_prevSelected = nullptr;
+    bool m_ownsNode = false;
+};
+
+// ===== 概要自动清理 =====
+
+// 收集下面这批节点（含它们所在父节点上的所有概要）里，区间已被删空的概要。
+void collectPrunableSummaries(const QVector<MindMapNode*>& nodes, QVector<SummaryPrune>& out);
+// 执行清理：摘除区间已空的概要（节点由调用方持有并负责释放）。
+void applySummaryPrunes(QVector<SummaryPrune>& prunes);
+// 撤销清理：把概要按原顺序挂回去。
+void restoreSummaryPrunes(QVector<SummaryPrune>& prunes);
+// 命令被销毁时调用：已经摘下来、不属于任何父节点和场景的概要连同子树一起释放。
+void discardSummaryPrunes(QVector<SummaryPrune>& prunes);
 
 // 【新增】整份文档替换（供插件批量改写文档用）。
 //

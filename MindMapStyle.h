@@ -486,6 +486,15 @@ struct MindMapRainbowStyle {
 };
 
 struct MindMapLevelStyles {
+    // 概要节点的出厂样式：白底、黑边框、黑字。边框默认不跟随填充，否则白底会把边框也变成白色。
+    static MindMapStyle makeSummaryDefault() {
+        MindMapStyle s = MindMapStyle::make(QStringLiteral("Microsoft YaHei"), 14, QColor(0x00, 0x00, 0x00),
+                                            QColor(0xFF, 0xFF, 0xFF));
+        s.borderColor = QColor(0x00, 0x00, 0x00);
+        s.borderFollowsFill = false;
+        return s;
+    }
+
     // 新建文档的默认外观：根节点深蓝底白字、1 级稍亮的蓝底白字、2 级浅蓝底深蓝字。
     MindMapStyle root =
         MindMapStyle::make(QStringLiteral("Microsoft YaHei"), 25, QColor(0xFF, 0xFF, 0xFF), QColor(0x00, 0x00, 0x7F));
@@ -493,16 +502,21 @@ struct MindMapLevelStyles {
         MindMapStyle::make(QStringLiteral("Microsoft YaHei"), 20, QColor(0xFF, 0xFF, 0xFF), QColor(0x00, 0x00, 0xAB));
     MindMapStyle deeper = MindMapStyle::make(QStringLiteral("Microsoft YaHei"), 16, QColor(0x05, 0x38, 0x60),
                                              QColor(0xD3, 0xEA, 0xFD));
+    // 概要节点专用样式：不参与层级配色，独立配置。
+    // 默认是「白底 + 黑边框 + 黑字」；开启彩虹分支时，边框与字色会在
+    // MindMapNode::styleForCurrentLevel() 里按所属分支重新派生（见该函数）。
+    MindMapStyle summary = makeSummaryDefault();
 
     // 彩虹分支配置与上面的层级样式并存：开启时层级样式原样保留（只是被分支色盖住显示），
     // 关闭后立刻恢复成上次的层级样式，两套设置互不擦除。
     MindMapRainbowStyle rainbow;
 
-    // 按层级 key（root / firstChild / deeper）取默认样式，供设置对话框的“恢复默认”使用。
+    // 按层级 key（root / firstChild / deeper / summary）取默认样式，供设置对话框的“恢复默认”使用。
     static MindMapStyle defaultFor(const QString& key) {
         const MindMapLevelStyles defaults;
         if (key == QLatin1String("firstChild")) return defaults.firstChild;
         if (key == QLatin1String("deeper")) return defaults.deeper;
+        if (key == QLatin1String("summary")) return defaults.summary;
         return defaults.root;
     }
 
@@ -511,6 +525,7 @@ struct MindMapLevelStyles {
         o[QStringLiteral("root")] = root.toJson();
         o[QStringLiteral("firstChild")] = firstChild.toJson();
         o[QStringLiteral("deeper")] = deeper.toJson();
+        o[QStringLiteral("summary")] = summary.toJson();
         o[QStringLiteral("rainbow")] = rainbow.toJson();
         return o;
     }
@@ -519,6 +534,7 @@ struct MindMapLevelStyles {
         s.root = MindMapStyle::fromJson(o.value("root").toObject(), s.root);
         s.firstChild = MindMapStyle::fromJson(o.value("firstChild").toObject(), s.firstChild);
         s.deeper = MindMapStyle::fromJson(o.value("deeper").toObject(), s.deeper);
+        s.summary = MindMapStyle::fromJson(o.value("summary").toObject(), s.summary);
         s.rainbow = MindMapRainbowStyle::fromJson(o.value("rainbow").toObject());
         return s;
     }
