@@ -362,7 +362,10 @@ static int canCreateSummaryRules() {
     QGraphicsScene scene;
     scene.setSceneRect(-4000, -4000, 8000, 8000);
     std::unique_ptr<MindMapNode> root(buildTree(scene));
-    MindMapNode::setUndoStack(nullptr);
+    // 这里需要撤销栈：创建概要走 AddSummaryCommand，下面的回归要 undo 验证
+    // 「多选状态还原」。
+    QUndoStack undoStack;
+    MindMapNode::setUndoStack(&undoStack);
     doLayout(root.get());
 
     MindMapView view(&scene);
@@ -412,6 +415,7 @@ static int canCreateSummaryRules() {
     view.clearNodeSelection();
     root->childNodes().at(2)->setNodeSelected(true);
     root->childNodes().at(3)->setNodeSelected(true);
+    CHECK(view.selectedNodeCount() == 2);
     MindMapNode* created = view.createSummaryFromSelection();
     CHECK(created != nullptr);
     CHECK(created->isSummary());
@@ -419,6 +423,19 @@ static int canCreateSummaryRules() {
     CHECK(created->coverFirstIndex() == 2);
     CHECK(created->coverLastIndex() == 3);
     CHECK(root->summaryNodes().size() == 2);
+    // 回归：创建概要后必须只剩概要节点自己选中。
+    // 之前被概要的两个兄弟仍保持选中，选中数变成 3，视图 keyPressEvent 会走
+    // 多选分支把 Space 吞掉，导致新建概要按 F2/Space 进不了编辑。
+    CHECK(view.selectedNodeCount() == 1);
+    CHECK(created->isNodeSelected());
+    CHECK(!root->childNodes().at(2)->isNodeSelected());
+    CHECK(!root->childNodes().at(3)->isNodeSelected());
+
+    // 撤销概要：多选状态还原成创建前的那两个兄弟。
+    MindMapNode::s_undoStack->undo();
+    CHECK(view.selectedNodeCount() == 2);
+    CHECK(root->childNodes().at(2)->isNodeSelected());
+    CHECK(root->childNodes().at(3)->isNodeSelected());
     return 0;
 }
 

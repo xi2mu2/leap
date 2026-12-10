@@ -129,6 +129,31 @@ echo [6/7] Create zip package and installer...
 powershell -NoProfile -ExecutionPolicy Bypass -Command "Compress-Archive -Path '%PACKAGE_DIR%\*' -DestinationPath '%ZIP_PATH%' -Force"
 if errorlevel 1 exit /b 1
 
+rem ---------- 安装向导素材必须按当前版本重画 ----------
+rem 左侧横幅上印着 "v<版本>"，素材一旦沿用上一版的图，安装包就会
+rem 出现"2.19.6 的包、2.18.6 的横幅"这种版本漂移。所以在编译 ISCC 前重画。
+if exist "%PROJECT_DIR%\installer\make_assets.py" (
+    echo Regenerating installer artwork for v%APP_VERSION% ...
+    rem 需要一个带 Pillow 的 Python。按顺序试候选，第一个能 import PIL 的胜出。
+    rem 注意不能直接用 WindowsApps 里的 python.exe 存根，它没有装 Pillow。
+    set "PYEXE="
+    call :pick_python "%LOCALAPPDATA%\Python\pythoncore-3.14-64\python.exe"
+    if not defined PYEXE for /d %%d in ("%LOCALAPPDATA%\Python\pythoncore-*-64") do call :pick_python "%%~d\python.exe"
+    if not defined PYEXE for /d %%d in ("%LOCALAPPDATA%\Programs\Python\Python3*") do call :pick_python "%%~d\python.exe"
+    if not defined PYEXE for /d %%d in ("%ProgramFiles%\Python3*") do call :pick_python "%%~d\python.exe"
+    if not defined PYEXE for /f "delims=" %%p in ('where python.exe 2^>nul') do call :pick_python "%%p"
+    if defined PYEXE (
+        rem 块内必须用延迟展开，否则 %PYEXE% 在解析时就已被替换成空串
+        "!PYEXE!" "%PROJECT_DIR%\installer\make_assets.py"
+        if errorlevel 1 (
+            echo ERROR: installer artwork generation failed.
+            exit /b 1
+        )
+    ) else (
+        echo WARNING: no Python with Pillow found; installer artwork keeps the previous version number.
+    )
+)
+
 if exist "%ISCC%" (
     "%ISCC%" /DAppVersion=%APP_VERSION% "%PROJECT_DIR%\installer\leap.iss"
     if errorlevel 1 (
@@ -200,3 +225,14 @@ echo Reminder: upload the zip, the setup.exe, latest.json AND latest.json.sig
 echo           to the GitHub release for tag v%APP_VERSION%
 echo ========================================
 endlocal
+exit /b 0
+
+rem ---------- 子程序：挑一个能 import PIL 的 Python ----------
+rem %1 = 候选解释器路径。找到可用的就在 PYEXE 里记下（只认第一次）。
+:pick_python
+if defined PYEXE goto :eof
+if not exist "%~1" goto :eof
+"%~1" -c "import PIL" >nul 2>nul
+if errorlevel 1 goto :eof
+set "PYEXE=%~1"
+goto :eof

@@ -10,9 +10,11 @@
 
 class QGraphicsScene;
 class QPushButton;
+class QTimer;
 class MindMapNode;
 class MindMapMiniMap;
 class MindMapSummaryItem;
+class MindMapRelationshipItem;
 class QGraphicsRectItem;
 class QParallelAnimationGroup;
 
@@ -21,6 +23,7 @@ class MindMapView : public QGraphicsView {
     Q_OBJECT
 public:
     explicit MindMapView(QGraphicsScene* scene, QWidget* parent = nullptr);
+    ~MindMapView() override;
 
     void setCurrentFilePath(const QString& path) { m_currentFilePath = path; }
     QString currentFilePath() const { return m_currentFilePath; }
@@ -59,9 +62,41 @@ public:
     void forgetNode(MindMapNode* node);
     // 某个作用框图元即将被销毁时调用（场景批量 clear 时用）。
     void forgetSummaryItem(MindMapSummaryItem* item);
+    // 某条关系连线即将被销毁时调用：把它从视图的选中/拖动等交互态里摘掉。
+    void forgetRelationshipItem(MindMapRelationshipItem* item);
+
+    // ===== 图元析构/摘出场景时的无条件失联通知 =====
+    // forgetXxx() 依赖「图元还在场景里」才能通过 scene()->views() 找到视图，
+    // 但连线被 prune 出场景（removeItem，未 delete）之后 scene() 就是 nullptr，
+    // 命令析构再 delete 时就再也通知不到视图 —— 视图留下的裸指针会在下一次
+    // 鼠标事件里被 dynamic_cast / 解引用，直接闪退（0xc0000005 in __dynamic_cast）。
+    // 因此这里额外维护一张「存活视图表」，图元自身析构时无条件遍历通知，
+    // 不依赖它当时还在不在场景里。摘出场景的路径也应主动调用一次。
+    static void notifySummaryItemGoingAway(MindMapSummaryItem* item);
+    static void notifyRelationshipItemGoingAway(MindMapRelationshipItem* item);
+    // 节点同理：删除命令会先把子树 removeItem 出场景再在析构里 delete，
+    // 那一刻 scene() 已是空指针，靠 scene()->views() 找不到视图，
+    // m_draggedNode / m_summaryBoundaryNode 等就会被留在视图里。
+    static void notifyNodeGoingAway(MindMapNode* node);
     int selectedNodeCount() const;
     void clearNodeSelection(MindMapNode* exceptNode = nullptr);
     QVector<MindMapNode*> selectedNodes() const;
+
+    // ===== 关系连线（XMind 式跨分支连线）=====
+
+    // 节点选中状态变化时由 MindMapNode::setNodeSelected 通知到这里；
+    // 视图用零延时定时器把一次交互里的多次变化合并成一次信号。
+    void notifyNodeSelectionChanged();
+    // 连线模式：从 fromNode 出发，等用户点击目标节点后建一条单向箭头连线。
+    void startLinkMode(MindMapNode* fromNode);
+    void cancelLinkMode();
+    bool isInLinkMode() const { return m_linkMode; }
+    // 选中恰好两个节点时调用：直接建一条双向箭头连线。
+    MindMapRelationshipItem* createRelationshipFromSelection();
+    // 当前选中的连线（没有则返回 nullptr）。
+    MindMapRelationshipItem* selectedRelationship() const { return m_selectedRelationship; }
+    // 提交/放弃正在进行的连线标签编辑（编辑框回车/失焦/取消时调用）。
+    void finishRelationshipLabelEdit(bool accept);
 
 signals:
     void saveRequested();
@@ -75,6 +110,8 @@ signals:
     void guideEditingStarted();
     void guideEditingExitedByKey();
     void guideViewportDragged();
+    // 节点选中集合发生变化（合并防抖后）。MainWindow 用它刷新连线按钮的可用态。
+    void nodeSelectionChanged();
 
 protected:
     void paintEvent(QPaintEvent* event) override;
@@ -84,6 +121,7 @@ protected:
     void mouseMoveEvent(QMouseEvent* event) override;
     void mouseReleaseEvent(QMouseEvent* event) override;
     void keyPressEvent(QKeyEvent* event) override;
+    void contextMenuEvent(QContextMenuEvent* event) override;
     void resizeEvent(QResizeEvent* event) override;
     bool focusNextPrevChild(bool next) override;
 
@@ -166,6 +204,74 @@ private:
     // 鼠标当前悬浮其边界的作用框（用来把作用框显示成虚线）。
     MindMapSummaryItem* m_hoveredCoverItem = nullptr;
     void updateSummaryCoverHover(const QPoint& viewportPos);
+
+    // ===== 关系连线交互态 =====
+    // 连线模式：从 m_linkFromNode 出发等用户点目标；期间画虚线预览。
+    bool m_linkMode = false;
+    MindMapNode* m_linkFromNode = nullptr;
+    QGraphicsPathItem* m_linkPreviewItem = nullptr;
+    // 连线模式刚完成的那次点击会紧跟一次双击事件，用它吞掉，避免误开节点编辑。
+    bool m_linkJustCompleted = false;
+    // 当前选中的连线（与节点选中互斥）。
+    MindMapRelationshipItem* m_selectedRelationship = nullptr;
+    // 标签拖动：按住标签沿曲线滑动，松手压成一步撤销。
+    MindMapRelationshipItem* m_labelDragRelationship = nullptr;
+    bool m_labelDragMoved = false;
+    qreal m_labelDragStartT = 0.5;
+    QPointF m_labelDragStartScenePos;
+    // 弯度手柄拖动：超过阈值才真正开始；拖动即从任意状态转定制。
+    MindMapRelationshipItem* m_bendDragRelationship = nullptr;
+    int m_bendDragIndex = 0;          // 0=H1（1/3 处），1=H2（2/3 处）
+    bool m_bendDragMoved = false;
+    bool m_bendDragWasAuto = true;    // 拖前是否自动模式（undo 据此回退）
+    bool m_bendDragWasDefaultArc = false;  // 拖前是否默认弧（undo 回弧形）
+    QPointF m_bendDragStartScenePos;
+    QPointF m_bendDragOldPos;         // 拖前手柄位置（定制模式下记录）
+    // 端点手柄拖动（钉端点/改挂）：端点实时贴着鼠标沿节点边框滑动，
+    // 鼠标移到其他节点上方时端点换到那个节点的边框上（预览改挂），
+    // 松手即定稿（改挂或钉在自己边框的松手位置）。
+    MindMapRelationshipItem* m_endpointDragRelationship = nullptr;
+    bool m_endpointDragFromEnd = true;       // true=拖 from 端点，false=to 端点
+    MindMapNode* m_endpointDragOrigNode = nullptr;   // 拖前节点（取消时恢复）
+    bool m_endpointDragOrigPinned = false;   // 拖前固定状态
+    qreal m_endpointDragOrigAngle = 0.0;     // 拖前角度
+    QPointF m_endpointDragStartScenePos;      // 阈值判定起点
+    QPointF m_endpointDragLastDir;            // 上一帧有效方向（鼠标压中心时沿用）
+    bool m_endpointDragHadDir = false;
+    bool m_endpointDragMoved = false;        // 超过 startDragDistance 才算真拖
+    // 右键取消拖动后紧跟的 contextMenuEvent 要吞掉（防误弹右键菜单）。
+    bool m_endpointDragRightCancel = false;
+    // 节点选中变化通知的合并定时器（零延时，一次交互只发一次信号）。
+    QTimer* m_selectionNotifyTimer = nullptr;
+
+    // 命中测试：scenePos 处的连线（不含被节点/概要盖住的位置；点到标签编辑框时返回 nullptr）。
+    MindMapRelationshipItem* relationshipAt(const QPointF& scenePos) const;
+    // 当前正在编辑标签的连线（同一时刻最多一条；没有则返回 nullptr）。
+    MindMapRelationshipItem* findLabelEditingRelationship() const;
+    // a、b 之间是否已有连线（不分方向）；exclude 用于拖端点时排除自身。
+    MindMapRelationshipItem* relationshipBetween(MindMapNode* a, MindMapNode* b,
+                                                 const MindMapRelationshipItem* exclude = nullptr) const;
+    // 选中一条连线（同时清掉节点选中）；传 nullptr 表示只清空。
+    void setRelationshipSelection(MindMapRelationshipItem* rel);
+    // 连线模式里按下鼠标：点节点建线、点空白取消。
+    void handleLinkModePress(const QPointF& scenePos);
+    // 光标附近的图元集合（带查询缓存）。
+    const QList<QGraphicsItem*>& nearbyItemsAt(const QPointF& scenePos);
+    // 刷新节点的悬停态（虚线外框、折叠指示器都读它）。
+    void updateNodeHoverState(const QPointF& scenePos);
+    // 刷新连线模式的虚线预览（从起点锚点到鼠标处）。
+    void updateLinkPreview(const QPointF& scenePos);
+    // 端点拖动：把端点贴到鼠标与当前节点中心连线的边框交点上
+    // （悬停其他节点时切换目标节点）。
+    void updateEndpointDrag(const QPointF& scenePos);
+    // 取消端点拖动：恢复拖前状态（Esc/右键/重复对）。
+    void cancelEndpointDrag();
+    // 选中连线右键菜单（箭头方向/编辑标签/重置弯度/删除）。
+    void showRelationshipContextMenu(const QPoint& globalPos);
+    // 提交任何打开中的连线标签编辑（点击别处时先收尾再处理新的交互）。
+    void commitAnyRelationshipLabelEdit();
+    // 零延时定时器回调：互斥清理 + 发 nodeSelectionChanged。
+    void flushSelectionNotification();
 
     void resetStateForSceneChange();
     void updateMiniMapGeometry();

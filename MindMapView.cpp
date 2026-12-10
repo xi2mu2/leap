@@ -4,6 +4,7 @@
 #include "MindMapNode.h"
 #include "MindMapImageItem.h"
 #include "MindMapSummaryItem.h"
+#include "MindMapRelationshipItem.h"
 #include "MindMapBlock.h"
 #include "MindMapCommands.h"
 #include "MindMapIO.h"
@@ -12,6 +13,7 @@
 #include "MindMapSceneRect.h"
 #include "PerformanceMetrics.h"
 #include <QGraphicsScene>
+#include <QMenu>
 #include <QScrollBar>
 #include <QSettings>
 #include <QWheelEvent>
@@ -38,8 +40,10 @@
 #include <QElapsedTimer>
 #include <QFile>
 #include <QTextStream>
+#include <QToolTip>
 #include <QVector>
 #include <limits>
+#include <cmath>
 
 static QJsonArray s_multiClipboardData;
 
@@ -135,6 +139,19 @@ FrameLog& frameLog() {
         }
     }
     return log;
+}
+
+}  // namespace
+
+namespace {
+
+// 存活 MindMapView 登记表。
+// 图元析构时（尤其是已被 removeItem 摘出场景的连线）scene() 已经是空指针，
+// 没法再靠 scene()->views() 反查视图；这里保留一张全局表，让图元能无条件
+// 通知到每一个还活着的视图去忘掉自己。
+QSet<MindMapView*>& liveViewRegistry() {
+    static QSet<MindMapView*> registry;
+    return registry;
 }
 
 }  // namespace
@@ -247,6 +264,39 @@ MindMapView::MindMapView(QGraphicsScene* scene, QWidget* parent)
 
     // 创建后立刻按设置决定显/隐，常亮模式不必等第一次视野移动。
     reloadMiniMapSettings();
+
+    liveViewRegistry().insert(this);
+}
+
+MindMapView::~MindMapView() {
+    // 先摘表：本视图即将消失，之后图元析构不必再通知到这里。
+    liveViewRegistry().remove(this);
+}
+
+void MindMapView::notifySummaryItemGoingAway(MindMapSummaryItem* item) {
+    if (!item) return;
+    // 遍历副本：被通知的视图在 forgetSummaryItem 里不会增删本表，
+    // 但取副本可以避免任何重入意外。
+    const auto views = liveViewRegistry();
+    for (auto* view : views) {
+        if (view) view->forgetSummaryItem(item);
+    }
+}
+
+void MindMapView::notifyRelationshipItemGoingAway(MindMapRelationshipItem* item) {
+    if (!item) return;
+    const auto views = liveViewRegistry();
+    for (auto* view : views) {
+        if (view) view->forgetRelationshipItem(item);
+    }
+}
+
+void MindMapView::notifyNodeGoingAway(MindMapNode* node) {
+    if (!node) return;
+    const auto views = liveViewRegistry();
+    for (auto* view : views) {
+        if (view) view->forgetNode(node);
+    }
 }
 
 QVector<MindMapNode*> MindMapView::selectedNodes() const {
@@ -287,6 +337,23 @@ void MindMapView::resetStateForSceneChange() {
     // 之后再有人用这两个指针就是访问已释放内存（打开/替换文档后一晃鼠标即闪退）。
     cancelSummaryBoundaryDrag();
     m_hoveredCoverItem = nullptr;
+    // 连线交互态同理：场景 clear 会把连线图元和预览虚线一起销毁，
+    // 这里只置空不 delete（delete 会撞上场景自己的清理，双删闪退）。
+    m_linkMode = false;
+    m_linkFromNode = nullptr;
+    m_linkPreviewItem = nullptr;
+    m_linkJustCompleted = false;
+    m_selectedRelationship = nullptr;
+    m_labelDragRelationship = nullptr;
+    m_labelDragMoved = false;
+    m_bendDragRelationship = nullptr;
+    m_bendDragMoved = false;
+    m_bendDragWasDefaultArc = false;
+    m_endpointDragRelationship = nullptr;
+    m_endpointDragOrigNode = nullptr;
+    m_endpointDragMoved = false;
+    m_endpointDragHadDir = false;
+    m_endpointDragRightCancel = false;
 }
 
 void MindMapView::resetForSceneChange() {
@@ -325,6 +392,17 @@ void MindMapView::forgetNode(MindMapNode* node) {
             if (i < m_multiDragStartPositions.size()) m_multiDragStartPositions.remove(i);
         }
     }
+    // 连线交互态里也存了节点裸指针：连线模式起点、端点拖动改挂前的原节点。
+    // 节点在拖动/建线过程中被撤销删除时不清掉，下一次 mouseMove 就会崩。
+    if (m_linkFromNode == node) {
+        cancelLinkMode();
+    }
+    if (m_endpointDragOrigNode == node) {
+        m_endpointDragOrigNode = nullptr;
+        m_endpointDragMoved = false;
+        m_endpointDragHadDir = false;
+        m_endpointDragRelationship = nullptr;
+    }
     // 框选矩形/拖拽指示器里不会存节点指针，无需处理。
 }
 
@@ -332,6 +410,436 @@ void MindMapView::forgetSummaryItem(MindMapSummaryItem* item) {
     if (!item) return;
     if (m_hoveredCoverItem == item) {
         m_hoveredCoverItem = nullptr;
+    }
+}
+
+void MindMapView::forgetRelationshipItem(MindMapRelationshipItem* item) {
+    if (!item) return;
+    // 该连线已进入析构流程：把它从视图的选中/标签拖动等交互态里摘掉，
+    // 否则后续的 mouseMove / keyPress 会继续解引用已释放内存。
+    if (m_selectedRelationship == item) {
+        m_selectedRelationship = nullptr;
+    }
+    if (m_labelDragRelationship == item) {
+        m_labelDragRelationship = nullptr;
+        m_labelDragMoved = false;
+    }
+    if (m_bendDragRelationship == item) {
+        m_bendDragRelationship = nullptr;
+        m_bendDragMoved = false;
+        m_bendDragWasDefaultArc = false;
+    }
+    if (m_endpointDragRelationship == item) {
+        // 拖动中连线被销毁：无可恢复的几何，直接作废拖动态。
+        m_endpointDragRelationship = nullptr;
+        m_endpointDragOrigNode = nullptr;
+        m_endpointDragMoved = false;
+    }
+}
+
+// ===== 关系连线：命中测试与选中 =====
+
+MindMapRelationshipItem* MindMapView::relationshipAt(const QPointF& scenePos) const {
+    if (!scene()) return nullptr;
+    // 按层级从上往下找：节点(0) > 连线(-0.5) > 分支连线(-1)。
+    const auto hits = scene()->items(scenePos, Qt::IntersectsItemShape, Qt::DescendingOrder);
+    for (auto* item : hits) {
+        // 标签编辑框优先：点击落在编辑框上时交给 Qt 路由（光标定位/选择文字）。
+        if (auto* txt = dynamic_cast<QGraphicsTextItem*>(item)) {
+            if (dynamic_cast<MindMapRelationshipItem*>(txt->parentItem())) return nullptr;
+        }
+        if (auto* rel = dynamic_cast<MindMapRelationshipItem*>(item)) {
+            if (MindMapRelationshipItem::isLive(rel)) return rel;
+            continue;
+        }
+        // 节点/概要在连线上层：命中它们就不算点在连线上。
+        if (dynamic_cast<MindMapNode*>(item) || dynamic_cast<MindMapSummaryItem*>(item)) {
+            return nullptr;
+        }
+    }
+    return nullptr;
+}
+
+MindMapRelationshipItem* MindMapView::relationshipBetween(
+        MindMapNode* a, MindMapNode* b, const MindMapRelationshipItem* exclude) const {
+    if (!MindMapNode::isLive(a) || !MindMapNode::isLive(b)) return nullptr;
+    MindMapNode* root = a->getRoot();
+    if (!root) return nullptr;
+    for (auto* rel : root->relationshipItems()) {
+        if (!MindMapRelationshipItem::isLive(rel)) continue;
+        if (rel == exclude) continue;
+        MindMapNode* f = rel->fromNode();
+        MindMapNode* t = rel->toNode();
+        if ((f == a && t == b) || (f == b && t == a)) return rel;
+    }
+    return nullptr;
+}
+
+void MindMapView::setRelationshipSelection(MindMapRelationshipItem* rel) {
+    if (m_selectedRelationship && m_selectedRelationship != rel &&
+        MindMapRelationshipItem::isLive(m_selectedRelationship)) {
+        m_selectedRelationship->setRelationshipSelected(false);
+    }
+    m_selectedRelationship = nullptr;
+    if (rel && MindMapRelationshipItem::isLive(rel)) {
+        // 连线选中与节点选中互斥：选中连线时清掉节点选中。
+        clearNodeSelection();
+        rel->setRelationshipSelected(true);
+        m_selectedRelationship = rel;
+    }
+    if (scene()) scene()->update();
+}
+
+// ===== 关系连线：选中变化通知 =====
+
+void MindMapView::notifyNodeSelectionChanged() {
+    if (!m_selectionNotifyTimer) {
+        m_selectionNotifyTimer = new QTimer(this);
+        m_selectionNotifyTimer->setSingleShot(true);
+        m_selectionNotifyTimer->setInterval(0);
+        connect(m_selectionNotifyTimer, &QTimer::timeout, this,
+                &MindMapView::flushSelectionNotification);
+    }
+    // 零延时合并：一次交互（框选/批量命令/撤销）里连续多次 setNodeSelected
+    // 只在事件循环回到时发一次 nodeSelectionChanged。
+    m_selectionNotifyTimer->start();
+}
+
+void MindMapView::flushSelectionNotification() {
+    // 节点选中出现时，连线选中让位（两套选中互斥）。
+    // 放在合并回调里做，可以统一覆盖鼠标、键盘、撤销/重做等所有改选中的路径。
+    if (m_selectedRelationship && selectedNodeCount() > 0) {
+        if (MindMapRelationshipItem::isLive(m_selectedRelationship)) {
+            m_selectedRelationship->setRelationshipSelected(false);
+        }
+        m_selectedRelationship = nullptr;
+    }
+    emit nodeSelectionChanged();
+}
+
+// ===== 关系连线：连线模式 =====
+
+void MindMapView::startLinkMode(MindMapNode* fromNode) {
+    if (!MindMapNode::isLive(fromNode) || !scene()) return;
+    cancelLinkMode();
+    m_linkMode = true;
+    m_linkFromNode = fromNode;
+    // 起点保持选中，作为连线起点的视觉锚。
+    updateLinkPreview(mapToScene(viewport()->mapFromGlobal(QCursor::pos())));
+    updateNodeHoverState(mapToScene(viewport()->mapFromGlobal(QCursor::pos())));
+    setFocus();
+    if (scene()) scene()->update();
+}
+
+void MindMapView::cancelLinkMode() {
+    m_linkMode = false;
+    m_linkFromNode = nullptr;
+    if (m_linkPreviewItem) {
+        if (m_linkPreviewItem->scene()) m_linkPreviewItem->scene()->removeItem(m_linkPreviewItem);
+        delete m_linkPreviewItem;
+        m_linkPreviewItem = nullptr;
+    }
+    // 退出连线模式时清掉悬浮态，否则目标节点的虚线外框会一直留着。
+    m_hoverTracker.clear(scene());
+    invalidateHoverQueryCache();
+    if (scene()) scene()->update();
+}
+
+void MindMapView::updateLinkPreview(const QPointF& scenePos) {
+    if (!scene() || !MindMapNode::isLive(m_linkFromNode)) return;
+    if (!m_linkPreviewItem) {
+        m_linkPreviewItem = new QGraphicsPathItem;
+        m_linkPreviewItem->setZValue(-0.4);   // 连线(-0.5)之上、节点(0)之下
+        QPen pen(MindMapNode::themeHighlight());
+        pen.setStyle(Qt::DashLine);
+        pen.setWidth(2.5);
+        pen.setCapStyle(Qt::RoundCap);
+        pen.setJoinStyle(Qt::RoundJoin);
+        m_linkPreviewItem->setPen(pen);
+        scene()->addItem(m_linkPreviewItem);
+    }
+    const QPointF fromAnchor =
+        MindMapRelationshipItem::anchorPointFor(m_linkFromNode, scenePos);
+    QPainterPath path;
+    path.moveTo(fromAnchor);
+    path.lineTo(scenePos);
+    // 鼠标端画一个小箭头，提示连线方向（箭头落在目标端）。
+    QPointF dir = scenePos - fromAnchor;
+    const qreal len = std::sqrt(dir.x() * dir.x() + dir.y() * dir.y());
+    if (len > 1.0) {
+        const QPointF unit = dir / len;
+        const QPointF perp(-unit.y(), unit.x());
+        const QPointF back = scenePos - unit * 11.0;
+        path.moveTo(back + perp * 4.5);
+        path.lineTo(scenePos);
+        path.lineTo(back - perp * 4.5);
+    }
+    m_linkPreviewItem->setPath(path);
+    m_linkPreviewItem->setVisible(true);
+}
+
+void MindMapView::handleLinkModePress(const QPointF& scenePos) {
+    if (!scene() || !MindMapNode::isLive(m_linkFromNode) ||
+        m_linkFromNode->scene() != scene()) {
+        cancelLinkMode();
+        return;
+    }
+    // 找点击处的节点（与主流程相同的父链解析方式）。
+    MindMapNode* clickedNode = nullptr;
+    const auto hits = scene()->items(scenePos, Qt::IntersectsItemShape, Qt::DescendingOrder);
+    for (auto* item : hits) {
+        for (QGraphicsItem* p = item; p; p = p->parentItem()) {
+            if ((clickedNode = dynamic_cast<MindMapNode*>(p))) break;
+        }
+        if (clickedNode) break;
+    }
+    if (!clickedNode || !MindMapNode::isLive(clickedNode) || clickedNode->scene() != scene()) {
+        // 点空白：取消连线模式。
+        cancelLinkMode();
+        return;
+    }
+    if (clickedNode == m_linkFromNode) {
+        // 点回起点：保持模式，等用户点真正的目标。
+        return;
+    }
+    // 重复拦截：同一对节点（不分方向）已连线则提示并保持模式。
+    if (relationshipBetween(m_linkFromNode, clickedNode)) {
+        QToolTip::showText(QCursor::pos(), QStringLiteral("这两个节点已连线"));
+        return;
+    }
+    // 创建单向箭头连线：从起点指向目标（箭头画在目标端）。
+    MindMapNode* from = m_linkFromNode;
+    MindMapRelationshipItem* created = nullptr;
+    if (MindMapNode::s_undoStack) {
+        auto* command = new AddRelationshipCommand(from, clickedNode, false, true, scene());
+        created = command->relationship();
+        MindMapNode::s_undoStack->push(command);
+    } else {
+        created = new MindMapRelationshipItem(from, clickedNode);
+        created->setArrowAtFrom(false);
+        created->setArrowAtTo(true);
+        created->applyDefaultStyle();
+        if (MindMapNode* root = from->getRoot()) root->addRelationship(created);
+    }
+    cancelLinkMode();
+    m_linkJustCompleted = true;
+    if (created) setRelationshipSelection(created);
+}
+
+MindMapRelationshipItem* MindMapView::createRelationshipFromSelection() {
+    if (!scene()) return nullptr;
+    const QVector<MindMapNode*> selected = selectedNodes();
+    if (selected.size() != 2) return nullptr;
+    MindMapNode* a = selected.at(0);
+    MindMapNode* b = selected.at(1);
+    if (!MindMapNode::isLive(a) || !MindMapNode::isLive(b)) return nullptr;
+    if (relationshipBetween(a, b)) {
+        QToolTip::showText(QCursor::pos(), QStringLiteral("这两个节点已连线"));
+        return nullptr;
+    }
+    MindMapRelationshipItem* created = nullptr;
+    if (MindMapNode::s_undoStack) {
+        auto* command = new AddRelationshipCommand(a, b, true, true, scene());
+        created = command->relationship();
+        MindMapNode::s_undoStack->push(command);
+    } else {
+        created = new MindMapRelationshipItem(a, b);
+        created->setArrowAtFrom(true);
+        created->setArrowAtTo(true);
+        created->applyDefaultStyle();
+        if (MindMapNode* root = a->getRoot()) root->addRelationship(created);
+    }
+    if (created) setRelationshipSelection(created);
+    return created;
+}
+
+// ===== 关系连线：端点拖动（钉端点/改挂） =====
+
+void MindMapView::updateEndpointDrag(const QPointF& scenePos) {
+    MindMapRelationshipItem* rel = m_endpointDragRelationship;
+    if (!scene() || !MindMapRelationshipItem::isLive(rel)) return;
+    const bool fromEnd = m_endpointDragFromEnd;
+    // 另一端的节点不可作改挂目标（防 from==to 自环）。
+    MindMapNode* otherEnd = fromEnd ? rel->toNode() : rel->fromNode();
+    if (!MindMapNode::isLive(otherEnd)) otherEnd = nullptr;
+    // 悬停节点（父链解析，同 mousePressEvent 的 clickedNode 识别）。
+    MindMapNode* hovered = nullptr;
+    const auto hits = scene()->items(scenePos, Qt::IntersectsItemShape, Qt::DescendingOrder);
+    for (auto* item : hits) {
+        for (QGraphicsItem* p = item; p; p = p->parentItem()) {
+            if (auto* node = dynamic_cast<MindMapNode*>(p)) {
+                if (MindMapNode::isLive(node)) hovered = node;
+                break;
+            }
+        }
+        if (hovered) break;
+    }
+    if (hovered == otherEnd) hovered = nullptr;
+    MindMapNode* target = hovered ? hovered : m_endpointDragOrigNode;
+    if (!MindMapNode::isLive(target)) return;
+    // 鼠标与目标节点中心的连线方向；鼠标压在中心上（<0.5px）时
+    // 沿用上一帧方向（首帧则用指向另一端锚点的方向），避免除以零。
+    const QPointF center = target->mapRectToScene(target->rect()).center();
+    QPointF dir = scenePos - center;
+    if (QPointF::dotProduct(dir, dir) < 0.25) {
+        if (m_endpointDragHadDir) {
+            dir = m_endpointDragLastDir;
+        } else {
+            dir = (fromEnd ? rel->anchorTo() : rel->anchorFrom()) - center;
+            if (QPointF::dotProduct(dir, dir) < 1e-9) dir = QPointF(1, 0);
+        }
+    }
+    const qreal len = std::sqrt(QPointF::dotProduct(dir, dir));
+    if (len < 1e-9) return;
+    dir /= len;
+    m_endpointDragLastDir = dir;
+    m_endpointDragHadDir = true;
+    // 实时应用：悬停其他节点即换节点（预览改挂），端点钉在边框交点上。
+    if (fromEnd) {
+        if (rel->fromNode() != target) rel->setFromNode(target);
+        rel->setFromPinned(true, std::atan2(dir.y(), dir.x()));
+    } else {
+        if (rel->toNode() != target) rel->setToNode(target);
+        rel->setToPinned(true, std::atan2(dir.y(), dir.x()));
+    }
+}
+
+void MindMapView::cancelEndpointDrag() {
+    MindMapRelationshipItem* rel = m_endpointDragRelationship;
+    const bool fromEnd = m_endpointDragFromEnd;
+    MindMapNode* origNode = m_endpointDragOrigNode;
+    const bool origPinned = m_endpointDragOrigPinned;
+    const qreal origAngle = m_endpointDragOrigAngle;
+    m_endpointDragRelationship = nullptr;
+    m_endpointDragOrigNode = nullptr;
+    m_endpointDragMoved = false;
+    viewport()->setCursor(Qt::ArrowCursor);
+    if (MindMapRelationshipItem::isLive(rel) && MindMapNode::isLive(origNode)) {
+        if (fromEnd) {
+            rel->setFromNode(origNode);
+            rel->setFromPinned(origPinned, origAngle);
+        } else {
+            rel->setToNode(origNode);
+            rel->setToPinned(origPinned, origAngle);
+        }
+    }
+    if (scene()) scene()->update();
+}
+
+// ===== 关系连线：右键菜单 =====
+
+void MindMapView::showRelationshipContextMenu(const QPoint& globalPos) {
+    MindMapRelationshipItem* rel = m_selectedRelationship;
+    if (!MindMapRelationshipItem::isLive(rel) || rel->isLabelEditing()) return;
+    QMenu menu(this);
+    menu.setObjectName(QStringLiteral("relationshipContextMenu"));
+
+    // ---- 箭头方向（四选一，checkable 互斥）----
+    const bool curFrom = rel->arrowAtFrom();
+    const bool curTo = rel->arrowAtTo();
+    struct ArrowOption { const char* text; bool from; bool to; };
+    const ArrowOption options[] = {
+        {"无箭头", false, false},
+        {"起点 → 终点", false, true},
+        {"终点 → 起点", true, false},
+        {"双向", true, true},
+    };
+    QMenu* arrowsMenu = menu.addMenu(QStringLiteral("箭头方向"));
+    for (const auto& opt : options) {
+        QAction* act = arrowsMenu->addAction(QString::fromUtf8(opt.text), this, [this, rel, opt]() {
+            if (!MindMapRelationshipItem::isLive(rel)) return;
+            if (rel->arrowAtFrom() == opt.from && rel->arrowAtTo() == opt.to) return;
+            const bool oldFrom = rel->arrowAtFrom();
+            const bool oldTo = rel->arrowAtTo();
+            rel->setArrowAtFrom(opt.from);
+            rel->setArrowAtTo(opt.to);
+            if (MindMapNode::s_undoStack) {
+                MindMapNode::s_undoStack->push(
+                    new ChangeRelationshipArrowsCommand(rel, oldFrom, oldTo, opt.from, opt.to));
+            }
+        });
+        act->setCheckable(true);
+        act->setChecked(curFrom == opt.from && curTo == opt.to);
+    }
+
+    menu.addSeparator();
+    menu.addAction(QStringLiteral("编辑标签"), this, [this, rel]() {
+        if (MindMapRelationshipItem::isLive(rel)) rel->startLabelEdit();
+    });
+    QAction* resetBends = menu.addAction(QStringLiteral("重置弯度"), this, [this, rel]() {
+        if (!MindMapRelationshipItem::isLive(rel)) return;
+        // 重置前状态快照：默认弧（manual+非定制）已与目标一致，跳过；
+        // 其余（定制/自动）都回到默认弧。undo 按拖前模式恢复。
+        if (rel->hasManualBends() && !rel->hasCustomizedBends()) return;
+        const bool wasAuto = !rel->hasManualBends();
+        const QPointF h1 = rel->bendHandlePos(0);
+        const QPointF h2 = rel->bendHandlePos(1);
+        rel->resetBends();
+        if (MindMapNode::s_undoStack) {
+            MindMapNode::s_undoStack->push(new ResetRelationshipBendsCommand(rel, wasAuto, h1, h2));
+        }
+    });
+    // 默认弧状态下无可重置（已与目标一致）→ 置灰；定制/自动均可回默认弧。
+    resetBends->setEnabled(rel->hasCustomizedBends() || !rel->hasManualBends());
+    QAction* resetEndpoints = menu.addAction(QStringLiteral("重置端点位置"), this, [this, rel]() {
+        if (!MindMapRelationshipItem::isLive(rel)) return;
+        if (!rel->isFromPinned() && !rel->isToPinned()) return;
+        const bool oldFromPinned = rel->isFromPinned();
+        const qreal oldFromAngle = rel->fromAngle();
+        const bool oldToPinned = rel->isToPinned();
+        const qreal oldToAngle = rel->toAngle();
+        rel->resetEndpointPins();
+        if (MindMapNode::s_undoStack) {
+            MindMapNode::s_undoStack->push(new ResetRelationshipEndpointsCommand(
+                rel, oldFromPinned, oldFromAngle, oldToPinned, oldToAngle));
+        }
+    });
+    resetEndpoints->setEnabled(rel->isFromPinned() || rel->isToPinned());
+    menu.addSeparator();
+    menu.addAction(QStringLiteral("删除连线"), this, [this, rel]() {
+        if (!MindMapRelationshipItem::isLive(rel)) return;
+        setRelationshipSelection(nullptr);
+        if (MindMapNode::s_undoStack) {
+            MindMapNode::s_undoStack->push(new RemoveRelationshipCommand(rel, scene()));
+        } else {
+            if (MindMapNode* root = rel->fromNode() ? rel->fromNode()->getRoot() : nullptr) {
+                root->removeRelationship(rel);
+            }
+            delete rel;
+        }
+    });
+    menu.exec(globalPos);
+}
+
+// ===== 关系连线：标签编辑收尾 =====
+
+MindMapRelationshipItem* MindMapView::findLabelEditingRelationship() const {
+    if (!scene()) return nullptr;
+    for (auto* item : scene()->items()) {
+        if (auto* rel = dynamic_cast<MindMapRelationshipItem*>(item)) {
+            if (rel->isLabelEditing()) return rel;
+        }
+    }
+    return nullptr;
+}
+
+void MindMapView::commitAnyRelationshipLabelEdit() {
+    if (findLabelEditingRelationship()) {
+        finishRelationshipLabelEdit(true);
+    }
+}
+
+void MindMapView::finishRelationshipLabelEdit(bool accept) {
+    MindMapRelationshipItem* editing = findLabelEditingRelationship();
+    if (!editing) return;
+    const QString oldLabel = editing->label();
+    editing->commitLabelEdit(accept);
+    if (!MindMapRelationshipItem::isLive(editing)) return;
+    const QString newLabel = editing->label();
+    // 提交且文字真的变了才进撤销栈；清空提交（=删除标签）同样可撤销。
+    if (accept && newLabel != oldLabel && MindMapNode::s_undoStack) {
+        MindMapNode::s_undoStack->push(
+            new EditRelationshipLabelCommand(editing, oldLabel, newLabel));
     }
 }
 
@@ -1144,12 +1652,40 @@ void MindMapView::mousePressEvent(QMouseEvent* event) {
     frameLog().noteInput();
     stopViewportAnimation();
     invalidateHoverQueryCache();
+    // 上一次连线模式刚完成时吞掉紧跟而来的双击，这里任何新按下都复位。
+    m_linkJustCompleted = false;
+    // 右键取消端点拖动的标志只对紧跟的那次 contextMenuEvent 有效，
+    // 任何新按下都先清掉（防平台跳过菜单事件后标志滞留误吞下一次菜单）。
+    m_endpointDragRightCancel = false;
     if (event->button() == Qt::LeftButton &&
         (m_dragCandidate || m_isDraggingNode || m_isResizingNode || m_isRubberSelecting)) {
         resetDragState();
         m_isResizingNode = false;
         m_resizingNode = nullptr;
         m_resizeEdge = 0;
+    }
+    // 端点拖动中按右键：取消拖动（端点回到拖前位置），不启动平移；
+    // 紧跟的 contextMenuEvent 由 m_endpointDragRightCancel 吞掉。
+    if (m_endpointDragRelationship && event->button() == Qt::RightButton) {
+        cancelEndpointDrag();
+        m_endpointDragRightCancel = true;
+        event->accept();
+        return;
+    }
+    // 连线模式：左键点节点建线/点空白取消；右键直接取消（不进入平移）。
+    if (m_linkMode) {
+        if (event->button() == Qt::RightButton) {
+            cancelLinkMode();
+            event->accept();
+            return;
+        }
+        if (event->button() == Qt::LeftButton) {
+            handleLinkModePress(mapToScene(event->pos()));
+            event->accept();
+            return;
+        }
+        QGraphicsView::mousePressEvent(event);
+        return;
     }
     if (event->button() == Qt::RightButton) {
         m_dragging = true;
@@ -1166,6 +1702,21 @@ void MindMapView::mousePressEvent(QMouseEvent* event) {
     }
 
     QPointF scenePos = mapToScene(event->pos());
+
+    // 连线标签编辑框：点击落在编辑框上时交给 Qt 路由（光标定位/选择文字）；
+    // 点击其他任何地方先提交当前标签编辑，再继续正常交互。
+    if (scene()) {
+        for (auto* item : scene()->items(scenePos)) {
+            if (auto* txt = dynamic_cast<QGraphicsTextItem*>(item)) {
+                if (dynamic_cast<MindMapRelationshipItem*>(txt->parentItem())) {
+                    resetDragState();
+                    QGraphicsView::mousePressEvent(event);
+                    return;
+                }
+            }
+        }
+        commitAnyRelationshipLabelEdit();
+    }
 
     auto prepareForNodeInteraction = [this](MindMapNode* targetNode) {
         if (!scene()) return;
@@ -1372,6 +1923,58 @@ void MindMapView::mousePressEvent(QMouseEvent* event) {
         }
     }
 
+    // 【二期】选中连线的手柄命中：端点手柄（改挂）优先于弯度手柄（弯曲线）。
+    // 必须在节点识别之前：端点手柄落在节点矩形边框上，itemAt 会先命中节点。
+    if (m_selectedRelationship && MindMapRelationshipItem::isLive(m_selectedRelationship)
+        && !m_selectedRelationship->isLabelEditing()) {
+        MindMapRelationshipItem* rel = m_selectedRelationship;
+        for (int i = 0; i < 2; ++i) {
+            if (rel->hitTestEndpointHandle(i, scenePos)) {
+                // 开始端点拖动：快照拖前状态（取消/重复对时恢复），
+                // 初始方向 = 节点中心 → 当前锚点（首帧鼠标压中心时兜底）。
+                const bool fromEnd = (i == 0);
+                MindMapNode* origNode = fromEnd ? rel->fromNode() : rel->toNode();
+                m_endpointDragRelationship = rel;
+                m_endpointDragFromEnd = fromEnd;
+                m_endpointDragOrigNode = origNode;
+                m_endpointDragOrigPinned = fromEnd ? rel->isFromPinned() : rel->isToPinned();
+                m_endpointDragOrigAngle = fromEnd ? rel->fromAngle() : rel->toAngle();
+                m_endpointDragStartScenePos = scenePos;
+                m_endpointDragMoved = false;
+                if (MindMapNode::isLive(origNode)) {
+                    const QPointF center = origNode->mapRectToScene(origNode->rect()).center();
+                    QPointF dir = rel->endpointHandlePos(i) - center;
+                    const qreal len = std::sqrt(QPointF::dotProduct(dir, dir));
+                    if (len > 1e-9) {
+                        m_endpointDragLastDir = dir / len;
+                        m_endpointDragHadDir = true;
+                    } else {
+                        m_endpointDragHadDir = false;
+                    }
+                } else {
+                    m_endpointDragHadDir = false;
+                }
+                resetDragState();
+                event->accept();
+                return;
+            }
+        }
+        for (int i = 0; i < 2; ++i) {
+            if (rel->hitTestBendHandle(i, scenePos)) {
+                m_bendDragRelationship = rel;
+                m_bendDragIndex = i;
+                m_bendDragMoved = false;
+                m_bendDragWasAuto = !rel->hasManualBends();
+                m_bendDragWasDefaultArc = rel->hasManualBends() && !rel->hasCustomizedBends();
+                m_bendDragStartScenePos = scenePos;
+                m_bendDragOldPos = rel->bendHandlePos(i);
+                resetDragState();
+                event->accept();
+                return;
+            }
+        }
+    }
+
     // 识别点击的节点
     QGraphicsItem* topItem = itemAt(event->pos());
     MindMapNode* clickedNode = nullptr;
@@ -1397,6 +2000,24 @@ void MindMapView::mousePressEvent(QMouseEvent* event) {
 
     // 双击检测（必须在设置dragCandidate之前）
     if (!clickedNode) {
+        // 连线命中测试：点在连线上（含标签胶囊）→ 选中连线；
+        // 点在标签上再顺手准备标签拖动（拖过阈值才真正开始）。
+        if (auto* rel = relationshipAt(scenePos)) {
+            setRelationshipSelection(rel);
+            if (rel->hitTestLabel(scenePos)) {
+                m_labelDragRelationship = rel;
+                m_labelDragMoved = false;
+                m_labelDragStartT = rel->labelT();
+                m_labelDragStartScenePos = scenePos;
+            }
+            resetDragState();
+            event->accept();
+            return;
+        }
+        // 没点在连线上：清掉连线选中，继续走原逻辑（框选）。
+        if (m_selectedRelationship) {
+            setRelationshipSelection(nullptr);
+        }
         clearNodeSelection();
         m_isRubberSelecting = true;
         m_rubberBandStart = scenePos;
@@ -1482,6 +2103,12 @@ void MindMapView::mousePressEvent(QMouseEvent* event) {
 }
 
 void MindMapView::mouseDoubleClickEvent(QMouseEvent* event) {
+    // 连线模式刚完成的那次点击会紧跟一次双击事件：吞掉，避免误开节点编辑。
+    if (m_linkJustCompleted) {
+        m_linkJustCompleted = false;
+        event->accept();
+        return;
+    }
     if (event->button() == Qt::LeftButton && scene()) {
         QGraphicsItem* item = itemAt(event->pos());
         const bool onImageOrFormula = dynamic_cast<MindMapImageItem*>(item) ||
@@ -1497,6 +2124,16 @@ void MindMapView::mouseDoubleClickEvent(QMouseEvent* event) {
         if (clickedNode && !onImageOrFormula) {
             clickedNode->setNodeSelected(true);
             clickedNode->startEdit();
+            resetDragState();
+            event->accept();
+            return;
+        }
+
+        // 双击连线：原地编辑标签（没有标签就新建）。
+        const QPointF scenePos = mapToScene(event->pos());
+        if (auto* rel = relationshipAt(scenePos)) {
+            setRelationshipSelection(rel);
+            rel->startLabelEdit();
             resetDragState();
             event->accept();
             return;
@@ -1534,6 +2171,68 @@ void MindMapView::mouseMoveEvent(QMouseEvent* event) {
     }
     if (m_summaryBoundaryNode && !nodeInCurrentScene(m_summaryBoundaryNode)) {
         cancelSummaryBoundaryDrag();
+    }
+    // 连线模式：虚线预览跟随鼠标。
+    if (m_linkMode) {
+        const QPointF scenePos = mapToScene(event->pos());
+        updateLinkPreview(scenePos);
+        updateNodeHoverState(scenePos);
+        event->accept();
+        return;
+    }
+    // 连线标签拖动：超过阈值才真正开始（先选中后拖）。
+    if (m_labelDragRelationship && MindMapRelationshipItem::isLive(m_labelDragRelationship)) {
+        const QPointF scenePos = mapToScene(event->pos());
+        if (!m_labelDragMoved) {
+            const qreal dist = QLineF(m_labelDragStartScenePos, scenePos).length();
+            if (dist < QApplication::startDragDistance()) return;
+            m_labelDragMoved = true;
+            viewport()->setCursor(Qt::ClosedHandCursor);
+        }
+        m_labelDragRelationship->dragLabelTo(scenePos);
+        event->accept();
+        return;
+    }
+    if (m_labelDragRelationship && !MindMapRelationshipItem::isLive(m_labelDragRelationship)) {
+        m_labelDragRelationship = nullptr;
+        m_labelDragMoved = false;
+    }
+    // 弯度手柄拖动：超过阈值才真正开始（首次 dragBendTo 把自动转手动）。
+    if (m_bendDragRelationship && MindMapRelationshipItem::isLive(m_bendDragRelationship)) {
+        const QPointF scenePos = mapToScene(event->pos());
+        if (!m_bendDragMoved) {
+            const qreal dist = QLineF(m_bendDragStartScenePos, scenePos).length();
+            if (dist < QApplication::startDragDistance()) return;
+            m_bendDragMoved = true;
+            viewport()->setCursor(Qt::ClosedHandCursor);
+        }
+        m_bendDragRelationship->dragBendTo(m_bendDragIndex, scenePos);
+        event->accept();
+        return;
+    }
+    if (m_bendDragRelationship && !MindMapRelationshipItem::isLive(m_bendDragRelationship)) {
+        m_bendDragRelationship = nullptr;
+        m_bendDragMoved = false;
+        m_bendDragWasDefaultArc = false;
+    }
+    // 端点拖动：端点实时贴鼠标沿节点边框滑动（悬停其他节点即预览改挂）。
+    if (m_endpointDragRelationship && MindMapRelationshipItem::isLive(m_endpointDragRelationship)) {
+        const QPointF scenePos = mapToScene(event->pos());
+        if (!m_endpointDragMoved) {
+            const qreal dist = QLineF(m_endpointDragStartScenePos, scenePos).length();
+            if (dist < QApplication::startDragDistance()) return;
+            m_endpointDragMoved = true;
+            viewport()->setCursor(Qt::ClosedHandCursor);
+        }
+        updateEndpointDrag(scenePos);
+        event->accept();
+        return;
+    }
+    if (m_endpointDragRelationship && !MindMapRelationshipItem::isLive(m_endpointDragRelationship)) {
+        // 拖动中连线被销毁：作废拖动态（无可恢复的几何）。
+        m_endpointDragRelationship = nullptr;
+        m_endpointDragOrigNode = nullptr;
+        m_endpointDragMoved = false;
     }
     // 拖动作用框上下边界：只改两端端点并就地重算这条概要的几何。
     if (m_summaryBoundaryNode && m_summaryBoundaryEdge != 0) {
@@ -1704,23 +2403,7 @@ void MindMapView::mouseMoveEvent(QMouseEvent* event) {
     }
 
     QPointF hoverScenePos = mapToScene(event->pos());
-    const qreal hoverHorizontalReach = MindMapNode::INDICATOR_HIT_RADIUS + 1.0;
-    const qreal hoverRightReach = MindMapNode::H_GAP / 2 + 1.0;
-    const qreal hoverVerticalReach = MindMapNode::INDICATOR_HIT_RADIUS + 1.0;
-    // 查询区域带缓冲，鼠标在附近小范围移动时复用结果，避免每个
-    // 高频 mouseMove 都重新触发 QGraphicsScene 的项目查询。
-    const QRectF queryRect = MindMapHoverGeometry::candidateSearchRect(
-        hoverScenePos, hoverRightReach * 4.0, hoverHorizontalReach * 4.0,
-        hoverVerticalReach * 4.0);
-    if (!m_hasHoverQueryCache || m_hoverQueryCacheDirty ||
-        !m_hoverQueryRect.contains(hoverScenePos)) {
-        PerformanceMetrics::ScopedTimer queryTimer(PerformanceMetrics::Stage::HoverQuery);
-        m_hoverQueryItems = scene()->items(queryRect, Qt::IntersectsItemBoundingRect);
-        m_hoverQueryRect = queryRect;
-        m_hasHoverQueryCache = true;
-        m_hoverQueryCacheDirty = false;
-    }
-    const QList<QGraphicsItem*>& nearbyItems = m_hoverQueryItems;
+    const QList<QGraphicsItem*>& nearbyItems = nearbyItemsAt(hoverScenePos);
 
     // 【新增】检测选中节点的宽度调整边缘悬停（更新光标）
     if (!m_isDraggingNode && !m_dragCandidate && !m_isResizingNode) {
@@ -1753,11 +2436,37 @@ void MindMapView::mouseMoveEvent(QMouseEvent* event) {
     // 概要作用框的边界悬停反馈：放在上面之后，纵向光标不会被 ArrowCursor 覆盖。
     updateSummaryCoverHover(event->pos());
 
-    {
-        PerformanceMetrics::ScopedTimer stateTimer(PerformanceMetrics::Stage::HoverStateUpdate);
-        m_hoverTracker.update(scene(), hoverScenePos, nearbyItems);
-    }
+    updateNodeHoverState(hoverScenePos);
     QGraphicsView::mouseMoveEvent(event);
+}
+
+// 光标附近的图元集合。查询区域带缓冲，鼠标在附近小范围移动时复用结果，
+// 避免每个高频 mouseMove 都重新触发 QGraphicsScene 的项目查询。
+const QList<QGraphicsItem*>& MindMapView::nearbyItemsAt(const QPointF& scenePos) {
+    const qreal hoverHorizontalReach = MindMapNode::INDICATOR_HIT_RADIUS + 1.0;
+    const qreal hoverRightReach = MindMapNode::H_GAP / 2 + 1.0;
+    const qreal hoverVerticalReach = MindMapNode::INDICATOR_HIT_RADIUS + 1.0;
+    const QRectF queryRect = MindMapHoverGeometry::candidateSearchRect(
+        scenePos, hoverRightReach * 4.0, hoverHorizontalReach * 4.0,
+        hoverVerticalReach * 4.0);
+    if (!m_hasHoverQueryCache || m_hoverQueryCacheDirty ||
+        !m_hoverQueryRect.contains(scenePos)) {
+        PerformanceMetrics::ScopedTimer queryTimer(PerformanceMetrics::Stage::HoverQuery);
+        m_hoverQueryItems = scene()->items(queryRect, Qt::IntersectsItemBoundingRect);
+        m_hoverQueryRect = queryRect;
+        m_hasHoverQueryCache = true;
+        m_hoverQueryCacheDirty = false;
+    }
+    return m_hoverQueryItems;
+}
+
+// 刷新节点的悬停态（虚线外框、折叠指示器都读它）。
+// 主流程和连线模式分支共用：后者在 mouseMoveEvent 里提前 return，
+// 若不单独调用，目标节点的 m_isHovered 永远是 false，虚线框画不出来。
+void MindMapView::updateNodeHoverState(const QPointF& scenePos) {
+    if (!scene()) return;
+    PerformanceMetrics::ScopedTimer stateTimer(PerformanceMetrics::Stage::HoverStateUpdate);
+    m_hoverTracker.update(scene(), scenePos, nearbyItemsAt(scenePos));
 }
 
 void MindMapView::mouseReleaseEvent(QMouseEvent* event) {
@@ -1775,6 +2484,100 @@ void MindMapView::mouseReleaseEvent(QMouseEvent* event) {
         m_isResizingNode = false;
         m_resizingNode = nullptr;
         m_resizeEdge = 0;
+    }
+    // 松开鼠标：连线标签拖动结束，把整段滑动压成一步撤销。
+    if (m_labelDragRelationship && event->button() == Qt::LeftButton) {
+        MindMapRelationshipItem* rel = m_labelDragRelationship;
+        const qreal startT = m_labelDragStartT;
+        const bool moved = m_labelDragMoved;
+        m_labelDragRelationship = nullptr;
+        m_labelDragMoved = false;
+        viewport()->setCursor(Qt::ArrowCursor);
+        if (moved && MindMapRelationshipItem::isLive(rel)) {
+            const qreal newT = rel->labelT();
+            if (qAbs(newT - startT) > 1e-4 && MindMapNode::s_undoStack) {
+                // 拖动过程中已经实时改过 t，命令带 skipInitialRedo：
+                // push 只入栈不重做，当前状态即最终状态；undo 才回到拖动前。
+                MindMapNode::s_undoStack->push(new MoveRelationshipLabelCommand(rel, startT, newT));
+            }
+        }
+        if (scene()) scene()->update();
+        event->accept();
+        return;
+    }
+    // 松开鼠标：弯度手柄拖动结束，压成一步撤销（状态切换也记录在案）。
+    if (m_bendDragRelationship && event->button() == Qt::LeftButton) {
+        MindMapRelationshipItem* rel = m_bendDragRelationship;
+        const int bendIndex = m_bendDragIndex;
+        const bool wasAuto = m_bendDragWasAuto;
+        const bool wasDefaultArc = m_bendDragWasDefaultArc;
+        const bool moved = m_bendDragMoved;
+        const QPointF oldPos = m_bendDragOldPos;
+        m_bendDragRelationship = nullptr;
+        m_bendDragMoved = false;
+        m_bendDragWasDefaultArc = false;
+        viewport()->setCursor(Qt::ArrowCursor);
+        if (moved && MindMapRelationshipItem::isLive(rel)) {
+            const QPointF newPos = rel->bendHandlePos(bendIndex);
+            if (MindMapNode::s_undoStack) {
+                // 拖动期间已实时改过手柄，命令带 skipInitialRedo：
+                // push 只入栈不重做，当前状态即最终状态；undo 才回到拖动前
+                // （拖前是自动则回自动、默认弧则回弧形、定制则回手柄位）。
+                MindMapNode::s_undoStack->push(
+                    new MoveRelationshipBendCommand(rel, bendIndex, wasAuto, wasDefaultArc,
+                                                    oldPos, newPos));
+            }
+        }
+        if (scene()) scene()->update();
+        event->accept();
+        return;
+    }
+    // 松开鼠标：端点拖动结束。悬停在其他节点上=改挂（重复对拦截），
+    // 否则=钉在自己边框的松手位置；无变化不入栈。
+    if (m_endpointDragRelationship && event->button() == Qt::LeftButton) {
+        MindMapRelationshipItem* rel = m_endpointDragRelationship;
+        const bool fromEnd = m_endpointDragFromEnd;
+        const bool moved = m_endpointDragMoved;
+        // 重复对：恢复拖前状态并提示（与连线模式同一文案）。
+        // 拖动中已实时改挂，查重时须排除连线自身。
+        if (moved && MindMapRelationshipItem::isLive(rel)) {
+            MindMapNode* curNode = fromEnd ? rel->fromNode() : rel->toNode();
+            MindMapNode* otherEnd = fromEnd ? rel->toNode() : rel->fromNode();
+            if (MindMapNode::isLive(curNode) && MindMapNode::isLive(otherEnd)
+                && curNode != m_endpointDragOrigNode
+                && relationshipBetween(otherEnd, curNode, rel)) {
+                const QPoint globalPos = event->globalPos();
+                cancelEndpointDrag();
+                QToolTip::showText(globalPos, QStringLiteral("这两个节点已连线"), viewport());
+                event->accept();
+                return;
+            }
+        }
+        // 正常收尾：快照拖前/当前状态，清拖动态，有变化才压撤销。
+        MindMapNode* origNode = m_endpointDragOrigNode;
+        const bool origPinned = m_endpointDragOrigPinned;
+        const qreal origAngle = m_endpointDragOrigAngle;
+        m_endpointDragRelationship = nullptr;
+        m_endpointDragOrigNode = nullptr;
+        m_endpointDragMoved = false;
+        viewport()->setCursor(Qt::ArrowCursor);
+        if (moved && MindMapRelationshipItem::isLive(rel) && MindMapNode::isLive(origNode)) {
+            MindMapNode* curNode = fromEnd ? rel->fromNode() : rel->toNode();
+            const bool curPinned = fromEnd ? rel->isFromPinned() : rel->isToPinned();
+            const qreal curAngle = fromEnd ? rel->fromAngle() : rel->toAngle();
+            const bool changed = curNode != origNode || curPinned != origPinned
+                                  || (curPinned && qAbs(curAngle - origAngle) > 1e-6);
+            if (changed && MindMapNode::s_undoStack) {
+                // 拖动期间已实时应用最终状态，命令带 skipInitialRedo：
+                // push 只入栈不重做；undo 才回到拖动前。
+                MindMapNode::s_undoStack->push(new SetRelationshipEndpointCommand(
+                    rel, fromEnd, origNode, origPinned, origAngle,
+                    curNode, curPinned, curAngle));
+            }
+        }
+        if (scene()) scene()->update();
+        event->accept();
+        return;
     }
     // 【新增】结束节点宽度拖拽
     // 【修改】结束文本块宽度拖拽
@@ -1948,6 +2751,18 @@ void MindMapView::mouseReleaseEvent(QMouseEvent* event) {
 
 void MindMapView::keyPressEvent(QKeyEvent* event) {
     frameLog().noteInput();
+    // 连线模式：Esc 取消（其余按键照常透传，比如 Ctrl+Z 撤销）。
+    if (m_linkMode && event->key() == Qt::Key_Escape && !event->modifiers()) {
+        cancelLinkMode();
+        event->accept();
+        return;
+    }
+    // 端点拖动中：Esc 取消（端点回到拖前位置）。
+    if (m_endpointDragRelationship && event->key() == Qt::Key_Escape && !event->modifiers()) {
+        cancelEndpointDrag();
+        event->accept();
+        return;
+    }
     if (event->modifiers() & Qt::ControlModifier) {
         if (event->key() == Qt::Key_A && !MindMapNode::findEditingNode(scene())) {
             if (scene()) {
@@ -2134,6 +2949,41 @@ void MindMapView::keyPressEvent(QKeyEvent* event) {
         }
     }
 
+    // 连线选中时的键盘操作（与节点选中互斥：此时没有节点被选中）。
+    // 标签编辑框打开时整块跳过——那些按键属于编辑框（Delete 删字符、Enter 提交、Esc 取消）。
+    if (m_selectedRelationship && MindMapRelationshipItem::isLive(m_selectedRelationship) &&
+        !findLabelEditingRelationship() &&
+        !MindMapNode::findEditingNode(scene()) && selectedNodeCount() == 0) {
+        const int key = event->key();
+        if (key == Qt::Key_Delete || key == Qt::Key_Backspace) {
+            MindMapRelationshipItem* rel = m_selectedRelationship;
+            setRelationshipSelection(nullptr);
+            if (MindMapNode::s_undoStack) {
+                MindMapNode::s_undoStack->push(new RemoveRelationshipCommand(rel, scene()));
+            } else {
+                if (MindMapNode* from = rel->fromNode()) {
+                    if (MindMapNode* root = from->getRoot()) root->removeRelationship(rel);
+                }
+                delete rel;
+            }
+            event->accept();
+            return;
+        }
+        if (key == Qt::Key_Return || key == Qt::Key_Enter || key == Qt::Key_F2 ||
+            key == Qt::Key_Space) {
+            // Space 与节点进入编辑的键一致（用户指定只加 Space）；
+            // F2/Enter 保留一期行为。无标签时即新建标签进入编辑。
+            m_selectedRelationship->startLabelEdit();
+            event->accept();
+            return;
+        }
+        if (key == Qt::Key_Escape && !event->modifiers()) {
+            setRelationshipSelection(nullptr);
+            event->accept();
+            return;
+        }
+    }
+
     if (event->key() == Qt::Key_Tab || event->key() == Qt::Key_Backtab) {
         auto* editingNode = MindMapNode::findEditingNode(scene());
         if (editingNode) {
@@ -2213,6 +3063,48 @@ void MindMapView::keyPressEvent(QKeyEvent* event) {
     }
 
     QGraphicsView::keyPressEvent(event);
+}
+
+// 右键菜单：只服务选中的关系连线（箭头方向/标签/弯度/端点/删除）。
+// 右键拖动平移后松手不弹菜单（m_rightDragReported 在拖动超阈值时置位）。
+void MindMapView::contextMenuEvent(QContextMenuEvent* event) {
+    // 端点拖动被右键取消后紧跟的菜单事件：吞掉，不弹菜单。
+    if (m_endpointDragRightCancel) {
+        m_endpointDragRightCancel = false;
+        event->ignore();
+        return;
+    }
+    if (m_rightDragReported || m_linkMode || !scene()) {
+        event->ignore();
+        return;
+    }
+    const QPointF scenePos = mapToScene(event->pos());
+    // 已选中连线：命中本体/标签/手柄热区都算点在连线上。
+    // 端点手柄落在节点边框上，relationshipAt 会让节点优先，须单独测手柄。
+    if (m_selectedRelationship && MindMapRelationshipItem::isLive(m_selectedRelationship)) {
+        MindMapRelationshipItem* rel = m_selectedRelationship;
+        const bool onRel = relationshipAt(scenePos) == rel
+            || rel->hitTestLabel(scenePos)
+            || rel->hitTestBendHandle(0, scenePos) || rel->hitTestBendHandle(1, scenePos)
+            || rel->hitTestEndpointHandle(0, scenePos) || rel->hitTestEndpointHandle(1, scenePos);
+        if (onRel) {
+            showRelationshipContextMenu(event->globalPos());
+            event->accept();
+            return;
+        }
+    }
+    // 未选中任何连线：右键点在连线上 → 先选中再弹菜单。
+    if (auto* rel = relationshipAt(scenePos)) {
+        setRelationshipSelection(rel);
+        showRelationshipContextMenu(event->globalPos());
+        event->accept();
+        return;
+    }
+    // 其余情况必须交回基类：QGraphicsView::contextMenuEvent 才会把视图级的
+    // QContextMenuEvent 翻译成 QGraphicsSceneContextMenuEvent 派发给场景图元，
+    // 图片(MindMapImageItem)与公式(FormulaPixmapItem)的右键菜单都依赖这一步。
+    // 若在这里直接 ignore()，图元的 contextMenuEvent 永远不会被调用。
+    QGraphicsView::contextMenuEvent(event);
 }
 
 void MindMapView::resizeEvent(QResizeEvent* event) {

@@ -2,6 +2,9 @@
 #include "../MindMapBlock.h"
 #include <QApplication>
 #include <QGraphicsScene>
+#include <QInputMethodEvent>
+#include <QTextBlock>
+#include <QTextLayout>
 #include <QDebug>
 #include <QPointF>
 #include <QVector>
@@ -172,6 +175,51 @@ static int layoutWorksInsideScene() {
     return 0;
 }
 
+// 输入法预输入（拼音）必须与已提交文字走同一套尺寸计算：拼音阶段节点
+// 按预输入的自然宽度扩宽，提交后按真实文字收缩，并且文字实际高度始终
+// 被节点高度容纳。历史上预输入既不算宽度也不算「有内容」，空节点因此
+// 先按 20px 宽测高、再把文本宽度收窄，拼音折行后溢出到节点边框下方。
+static int preeditCountsAsCommittedText() {
+    QGraphicsScene scene;
+    auto* node = new MindMapNode(QString());
+    scene.addItem(node);
+    node->startEdit();
+
+    CHECK(!node->blocks().isEmpty());
+    auto* block = static_cast<TextBlock*>(node->blocks().first());
+    CHECK(block->type() == BlockType::Text);
+    auto* item = block->textItem();
+    CHECK(item);
+    scene.setFocusItem(item);
+
+    // 空节点与一般节点同宽：初始文本宽度为最小值 60，不再是宽高比 20。
+    const qreal blankWidth = node->rect().width();
+    CHECK(blankWidth >= 60.0);
+
+    const QString pinyin = QStringLiteral("qian'zong'ren'dai");
+    QInputMethodEvent preeditEvent(pinyin, {});
+    QApplication::sendEvent(&scene, &preeditEvent);
+
+    QTextLayout* layout = item->textCursor().block().layout();
+    CHECK(layout && layout->preeditAreaText() == pinyin);
+    CHECK(layout->lineCount() > 0);
+
+    // 预输入计入自然宽度，节点变宽；节点高度按同一宽度下的文本高度计算。
+    CHECK(node->rect().width() > blankWidth);
+    CHECK(item->boundingRect().height() <= node->rect().height() + 0.5);
+
+    const qreal preeditWidth = node->rect().width();
+    QInputMethodEvent commitEvent;
+    commitEvent.setCommitString(QStringLiteral("前纵韧带"));
+    QApplication::sendEvent(&scene, &commitEvent);
+
+    CHECK(item->textCursor().block().layout()->preeditAreaText().isEmpty());
+    CHECK(node->rect().width() < preeditWidth);
+    CHECK(node->rect().width() >= 60.0);
+    CHECK(item->boundingRect().height() <= node->rect().height() + 0.5);
+    return 0;
+}
+
 int main(int argc, char** argv) {
     QApplication app(argc, argv);
 
@@ -180,6 +228,7 @@ int main(int argc, char** argv) {
     if (adjustLayoutIsIdempotent() != 0) return 1;
     if (layoutTreeYIsSubtreeTop() != 0) return 1;
     if (layoutWorksInsideScene() != 0) return 1;
+    if (preeditCountsAsCommittedText() != 0) return 1;
 
     qInfo() << "MindMapLayoutStabilityTest passed";
     return 0;

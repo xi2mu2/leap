@@ -1,5 +1,6 @@
 #include "MindMapSummaryItem.h"
 #include "MindMapNode.h"
+#include "MindMapView.h"
 #include <QPainter>
 #include <QPainterPath>
 #include <QStyleOptionGraphicsItem>
@@ -34,6 +35,10 @@ MindMapSummaryItem::MindMapSummaryItem(MindMapNode* summaryNode)
 
 MindMapSummaryItem::~MindMapSummaryItem() {
     liveItemRegistry().remove(this);
+    // 无条件通知视图摘掉指向本项的反向裸指针（m_hoveredCoverItem）。
+    // 不能依赖 scene()->views()：作用框可能先被 removeItem 摘出场景
+    // （命令暂存/清场景过程中）再析构，那时 scene() 已是空指针。
+    MindMapView::notifySummaryItemGoingAway(this);
     m_summaryNode = nullptr;
 }
 

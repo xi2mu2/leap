@@ -15,6 +15,7 @@ class QUndoStack;
 class MindMapView;
 class MindMapHoverTracker;
 class MindMapSummaryItem;
+class MindMapRelationshipItem;
 
 // 节点角色：普通主题节点 / 概要节点。
 // 概要节点不进入父节点的 m_children，而是放在父节点的 m_summaries 里，
@@ -168,6 +169,22 @@ public:
     void updateEdges();
     QPointF connectionPointRight() const;
     QPointF connectionPointLeft() const;
+
+    // ===== 关系连线（XMind 式跨分支连线）=====
+    // 连线图元统一挂在根节点上（连线可跨任意分支，根是公共祖先，
+    // 与 m_levelStyles 挂根同一先例）。图元自身不接收输入，
+    // 交互由 MindMapView 驱动。
+    void addRelationship(MindMapRelationshipItem* item);
+    void removeRelationship(MindMapRelationshipItem* item);
+    const QVector<MindMapRelationshipItem*>& relationshipItems() const { return m_relationshipItems; }
+    // 重算全部连线几何（锚点/曲线/标签位置）。仅根节点执行；
+    // 挂在 updateAllEdges() 末尾，覆盖一切节点位置变化路径。
+    void updateAllRelationshipsGeometry();
+    // 端点落在 subtreeRoot 自身或其子孙内的连线：从列表摘除并移交
+    // 所有权（调用方负责持有/恢复/析构）。命令在删除子树【前】调用。
+    QVector<MindMapRelationshipItem*> takeRelationshipsTouchingSubtree(MindMapNode* subtreeRoot);
+    // 同上，但直接删除（析构兜底/无撤销场景）。
+    void removeRelationshipsTouchingSubtree(MindMapNode* subtreeRoot);
 
     // ===== 悬停与指示器 =====
     bool updateHoverState(const QPointF& nodePos);
@@ -336,6 +353,8 @@ public:
     // 概要节点单独存放，不参与任何普通子树遍历。
     QVector<MindMapNode*> m_summaries;
     QVector<QGraphicsLineItem*> m_edgeItems;
+    // 仅根节点使用：文档内全部关系连线（见 addRelationship）。
+    QVector<MindMapRelationshipItem*> m_relationshipItems;
 
     QVector<MindMapBlock*> m_blocks;
     MindMapBlock* m_selectedBlock = nullptr;

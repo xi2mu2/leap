@@ -43,9 +43,11 @@ public:
                                    QWidget* parent = nullptr);
     ~MindMapSettingsDialog() override;
 
-    // 打开时直接停在某一页（0=节点 1=段落 2=主题 3=操作 4=插件）。
-    // 越界时忽略，保持默认的第一页。
+    // 打开时直接停在某一页（按导航项下标）。越界时忽略，保持默认的第一页。
     void setCurrentPage(int pageIndex);
+    // 按页 id 停在某一页（"node"/"paragraph"/"relationship"/"theme"/"operation"/
+    // "plugins"/"update"/插件 id）。插页后下标会漂移，外部入口一律用 id。
+    void setCurrentPageById(const QString& pageId);
     MindMapLevelStyles appliedStyles() const { return m_appliedStyles; }
 
 public slots:
@@ -57,6 +59,8 @@ signals:
     void layoutRefreshRequested();
     // 小地图显示方式变化，需要立刻生效（不必等对话框关闭）。
     void miniMapModeChanged();
+    // 连线外观（颜色/线宽/线型）变化，立刻刷新画布上的所有连线。
+    void relationshipStyleChanged();
 
 protected:
     void showEvent(QShowEvent* event) override;
@@ -78,6 +82,7 @@ private:
     void buildUi();
     QWidget* buildNodePage();
     QWidget* buildParagraphPage();
+    QWidget* buildRelationshipPage();
     QWidget* buildRainbowCard(QWidget* page);
     QWidget* buildThemePage();
     QWidget* buildOperationPage();
@@ -174,6 +179,12 @@ private:
     // 段落页
     SegmentedControl* m_alignment = nullptr;
     QDoubleSpinBox* m_lineSpacing = nullptr;
+
+    // 连线页（关系连线外观：颜色跟随主题/自定义、线宽、实线/虚线）
+    ToggleSwitch* m_relationshipFollowTheme = nullptr;
+    ColorField* m_relationshipColor = nullptr;
+    QDoubleSpinBox* m_relationshipWidth = nullptr;
+    SegmentedControl* m_relationshipDash = nullptr;
 
     // 节点页
     ColorField* m_fillColor = nullptr;

@@ -9,6 +9,7 @@
 class MindMapNode;
 class MindMapBlock;
 class TextBlock;
+class MindMapRelationshipItem;
 
 // 区间被删空后概要必须消失，但撤销时还要能原样回来。
 // 结构性命令在 redo 里删节点之前先按 parent 归组收集，再统一执行清理。
@@ -91,6 +92,8 @@ private:
     MindMapNode* m_newSelected;
     // 删掉的节点可能是某条概要的首/末端点，区间因此变空时概要要一起消失。
     QVector<SummaryPrune> m_prunes;
+    // 端点落在被删子树内的关系连线，redo 里删节点前摘除，undo 挂回。
+    QVector<MindMapRelationshipItem*> m_relPrunes;
     // 被删的本身就是概要节点时，要走 m_summaries 而不是 m_children。
     bool m_isSummaryNode = false;
     int m_summaryFirstIndex = -1;
@@ -371,9 +374,13 @@ private:
     int m_firstIndex = -1;
     int m_lastIndex = -1;
     QGraphicsScene* m_scene = nullptr;
-    MindMapNode* m_prevSelected = nullptr;
+    // 创建概要前被选中的节点（可能多个：概要本来就是多选创建出来的）。
+    // undo 时原样恢复，redo 时全部让位给概要节点。
+    QVector<MindMapNode*> m_prevSelectedNodes;
     bool m_ownsNode = false;
     bool m_skipInitialRedo = false;
+    // undo 摘下概要节点前，先把端点为该概要的关系连线摘除，redo 挂回。
+    QVector<MindMapRelationshipItem*> m_relPrunes;
 };
 
 // 拖动作用框上下边界改变概要覆盖范围。
@@ -415,6 +422,8 @@ private:
     QGraphicsScene* m_scene = nullptr;
     MindMapNode* m_prevSelected = nullptr;
     bool m_ownsNode = false;
+    // redo 删概要前摘除端点为该概要的关系连线，undo 挂回。
+    QVector<MindMapRelationshipItem*> m_relPrunes;
 };
 
 // ===== 概要自动清理 =====
@@ -427,6 +436,183 @@ void applySummaryPrunes(QVector<SummaryPrune>& prunes);
 void restoreSummaryPrunes(QVector<SummaryPrune>& prunes);
 // 命令被销毁时调用：已经摘下来、不属于任何父节点和场景的概要连同子树一起释放。
 void discardSummaryPrunes(QVector<SummaryPrune>& prunes);
+
+// ===== 关系连线命令 =====
+
+// 创建一条关系连线。构造时就地建好图元并挂到根节点上（QUndoStack::push
+// 会立刻再调一次 redo，所以和别的命令一样用 m_skipInitialRedo 跳过首次）。
+class AddRelationshipCommand : public QUndoCommand {
+public:
+    AddRelationshipCommand(MindMapNode* from, MindMapNode* to,
+                            bool arrowAtFrom, bool arrowAtTo, QGraphicsScene* scene);
+    ~AddRelationshipCommand();
+    void undo() override;
+    void redo() override;
+
+    MindMapRelationshipItem* relationship() const { return m_item; }
+
+private:
+    MindMapRelationshipItem* m_item = nullptr;
+    QGraphicsScene* m_scene = nullptr;
+    bool m_ownsItem = false;
+    bool m_skipInitialRedo = true;
+};
+
+// 删除一条关系连线（Delete 键作用在选中的连线上）。
+class RemoveRelationshipCommand : public QUndoCommand {
+public:
+    RemoveRelationshipCommand(MindMapRelationshipItem* item, QGraphicsScene* scene);
+    ~RemoveRelationshipCommand();
+    void undo() override;
+    void redo() override;
+
+private:
+    MindMapRelationshipItem* m_item = nullptr;
+    QGraphicsScene* m_scene = nullptr;
+    bool m_ownsItem = false;
+};
+
+// 编辑连线标签文字（双击添加/编辑提交；清空文字提交 = 删除标签）。
+// 图元状态在 push 前已由调用方写好，故跳过首次 redo。
+class EditRelationshipLabelCommand : public QUndoCommand {
+public:
+    EditRelationshipLabelCommand(MindMapRelationshipItem* item,
+                                 const QString& oldLabel, const QString& newLabel);
+    void undo() override;
+    void redo() override;
+
+private:
+    MindMapRelationshipItem* m_item = nullptr;
+    QString m_oldLabel;
+    QString m_newLabel;
+    bool m_skipInitialRedo = true;
+};
+
+// 拖动连线标签（沿曲线滑动，t 夹在 [0.2, 0.8]）。
+// 松手前视图已实时预览到位，故跳过首次 redo。
+class MoveRelationshipLabelCommand : public QUndoCommand {
+public:
+    MoveRelationshipLabelCommand(MindMapRelationshipItem* item, qreal oldT, qreal newT);
+    void undo() override;
+    void redo() override;
+
+private:
+    MindMapRelationshipItem* m_item = nullptr;
+    qreal m_oldT = 0.5;
+    qreal m_newT = 0.5;
+    bool m_skipInitialRedo = true;
+};
+
+// 改箭头方向（右键菜单：无箭头/起点→终点/终点→起点/双向）。
+// 视图先读旧值、应用新值再 push，故跳过首次 redo。
+class ChangeRelationshipArrowsCommand : public QUndoCommand {
+public:
+    ChangeRelationshipArrowsCommand(MindMapRelationshipItem* item,
+                                    bool oldFrom, bool oldTo,
+                                    bool newFrom, bool newTo);
+    void undo() override;
+    void redo() override;
+
+private:
+    MindMapRelationshipItem* m_item = nullptr;
+    bool m_oldFrom = false;
+    bool m_oldTo = true;
+    bool m_newFrom = false;
+    bool m_newTo = true;
+    bool m_skipInitialRedo = true;
+};
+
+// 拖动弯度手柄（任意状态拖动即转定制）。undo 回到拖前状态：
+// 拖前是自动模式则整条回自动，拖前是默认弧则回默认弧（按当前
+// 几何重导出，弧自适应本意），否则只回退该手柄位置。
+class MoveRelationshipBendCommand : public QUndoCommand {
+public:
+    MoveRelationshipBendCommand(MindMapRelationshipItem* item, int bendIndex,
+                                bool wasAuto, bool wasDefaultArc,
+                                const QPointF& oldPos, const QPointF& newPos);
+    void undo() override;
+    void redo() override;
+
+private:
+    MindMapRelationshipItem* m_item = nullptr;
+    int m_bendIndex = 0;
+    bool m_wasAuto = true;
+    bool m_wasDefaultArc = false;
+    QPointF m_oldPos;
+    QPointF m_newPos;
+    bool m_skipInitialRedo = true;
+};
+
+// 重置弯度（右键菜单「重置弯度」）：定制/自动回到默认弧。
+// undo 恢复拖前状态：拖前是自动则整条回自动，否则恢复两个手柄位置。
+class ResetRelationshipBendsCommand : public QUndoCommand {
+public:
+    ResetRelationshipBendsCommand(MindMapRelationshipItem* item, bool wasAuto,
+                                  const QPointF& oldH1, const QPointF& oldH2);
+    void undo() override;
+    void redo() override;
+
+private:
+    MindMapRelationshipItem* m_item = nullptr;
+    bool m_wasAuto = true;
+    QPointF m_oldH1;
+    QPointF m_oldH2;
+    bool m_skipInitialRedo = true;
+};
+
+// 端点变化（改挂 + 钉位置共用）：记录 (节点, 自动/固定, 角度) 的前后
+// 状态。视图拖动中已实时应用最终状态，push 只入栈（跳过首次 redo）。
+class SetRelationshipEndpointCommand : public QUndoCommand {
+public:
+    // fromEnd=true 改 from 端点，false 改 to 端点。
+    SetRelationshipEndpointCommand(MindMapRelationshipItem* item, bool fromEnd,
+                                   MindMapNode* oldNode, bool oldPinned, qreal oldAngle,
+                                   MindMapNode* newNode, bool newPinned, qreal newAngle);
+    void undo() override;
+    void redo() override;
+
+private:
+    MindMapRelationshipItem* m_item = nullptr;
+    bool m_fromEnd = true;
+    MindMapNode* m_oldNode = nullptr;
+    bool m_oldPinned = false;
+    qreal m_oldAngle = 0.0;
+    MindMapNode* m_newNode = nullptr;
+    bool m_newPinned = false;
+    qreal m_newAngle = 0.0;
+    bool m_skipInitialRedo = true;
+};
+
+// 两端一起回自动（右键菜单「重置端点位置」）。undo 恢复两端的
+// 固定状态与角度。视图先应用重置再 push，故跳过首次 redo。
+class ResetRelationshipEndpointsCommand : public QUndoCommand {
+public:
+    ResetRelationshipEndpointsCommand(MindMapRelationshipItem* item,
+                                      bool oldFromPinned, qreal oldFromAngle,
+                                      bool oldToPinned, qreal oldToAngle);
+    void undo() override;
+    void redo() override;
+
+private:
+    MindMapRelationshipItem* m_item = nullptr;
+    bool m_oldFromPinned = false;
+    qreal m_oldFromAngle = 0.0;
+    bool m_oldToPinned = false;
+    qreal m_oldToAngle = 0.0;
+    bool m_skipInitialRedo = true;
+};
+
+// ===== 关系连线自动清理 =====
+
+// 端点落在 subtreeRoot 自身或其子孙内的连线，在删节点【前】从根列表
+// 摘除并移出场景（图元由命令持有，端点节点仍存活）。与 SummaryPrune
+// 同一模式：redo 里删节点之前调用，undo 里节点挂回之后恢复。
+QVector<MindMapRelationshipItem*> pruneRelationshipsTouchingSubtree(MindMapNode* subtreeRoot);
+// 撤销清理：把连线挂回根列表与场景（端点节点须已挂回树上）。
+void restoreRelationshipPrunes(QVector<MindMapRelationshipItem*>& prunes);
+// 命令被销毁时调用：仍处于摘除状态（不在任何场景里）的连线图元释放；
+// 已被 undo 挂回的跳过，不释放。
+void discardRelationshipPrunes(QVector<MindMapRelationshipItem*>& prunes);
 
 // 【新增】整份文档替换（供插件批量改写文档用）。
 //

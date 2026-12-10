@@ -37,6 +37,7 @@ private slots:
 
     void onDownloadClicked();
     void onCancelDownloadClicked();
+    void onOpenFolderClicked();
     void onDownloadProgress(const leap::update::DownloadProgress& progress);
     void onDownloadFinished(const leap::update::DownloadResult& result);
 
@@ -77,6 +78,10 @@ private:
     QWidget* m_downloadRow = nullptr;
     QPushButton* m_downloadButton = nullptr;
     QPushButton* m_cancelButton = nullptr;
+    // 下载完成后的出口：打开安装包所在目录。刻意只给「打开文件夹」而不给
+    // 「直接安装」—— 安装程序无法替换正在运行的 exe，且 leap 没有单实例保护，
+    // 用户在 leap 还开着时启动安装会走入「文件被跳过」或「双开」的坑。
+    QPushButton* m_openFolderButton = nullptr;
     QProgressBar* m_progressBar = nullptr;
     QLabel* m_progressLabel = nullptr;
 

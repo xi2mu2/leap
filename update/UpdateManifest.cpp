@@ -174,6 +174,11 @@ UpdateManifest UpdateManifest::parseGitHubRelease(const QByteArray& json, QStrin
                             ? QStringLiteral("prerelease")
                             : QStringLiteral("stable");
 
+    // GitHub 的 Releases API 响应里本身没有 netdisk 字段（网盘入口在 latest.json 这个附件里）。
+    // 这里仍然读一次，是为了兼容某些镜像/代理会把清单字段与 API 字段合并返回的情况；
+    // 正常走 API 时它必然为空，所以走 API 兜底路径是拿不到网盘链接的 —— 那是设计使然。
+    manifest.netdisk = readNetdisk(root);
+
     // GitHub API 的产物是数组，按文件名猜类型：带 setup 的是安装版，其余算免安装包。
     const QVector<UpdateAsset> assets = readAssets(root.value(QStringLiteral("assets")));
     for (const UpdateAsset& asset : assets) {
@@ -201,6 +206,10 @@ UpdateManifest UpdateManifest::parseGitHubRelease(const QByteArray& json, QStrin
     if (error) {
         error->clear();
     }
+    // 同样是"服务器发来的原始字节"。这里记下来只为让日志能报出真实字节数 ——
+    // 走 API 兜底路径时 trust 会被固定成 Unverified（见 UpdateChecker::resolveTrustThenFinish），
+    // 不会因为有了字节就去给 API 响应验签：签名只对 latest.json 成立。
+    manifest.rawBytes = json;
     return manifest;
 }
 

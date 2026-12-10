@@ -16,6 +16,7 @@ bool UiColors::s_isDark = false;
 #include "MindMapImageItem.h"
 #include "MindMapFormulaDialog.h"
 #include "MindMapCommands.h"
+#include "MindMapRelationshipItem.h"
 #include "MindMapPptExporter.h"
 #include "MindMapMermaid.h"
 #include "MindMapMarkdown.h"
@@ -409,15 +410,22 @@ MainWindow::MainWindow(QWidget* parent)
     m_addSiblingBtn = new IconTextButton("sibling", "同级", 22, 10);
     m_addChildBtn = new IconTextButton("child", "子节点", 22, 10);
     m_addSummaryBtn = new IconTextButton("summary", "概要", 22, 10);
+    m_addLinkBtn = new IconTextButton("link", "连线", 22, 10);
     m_addSiblingBtn->setToolTip("添加同级节点 (Enter)");
     m_addChildBtn->setToolTip("添加子节点 (Tab)");
     m_addSummaryBtn->setToolTip("为选中的多个节点添加概要");
+    m_addLinkBtn->setToolTip("选中一个节点后点击进入连线模式；选中两个节点直接建立双向连线");
     connect(m_addSiblingBtn, &QToolButton::clicked, this, &MainWindow::onAddSibling);
     connect(m_addChildBtn, &QToolButton::clicked, this, &MainWindow::onAddChild);
     connect(m_addSummaryBtn, &QToolButton::clicked, this, &MainWindow::onAddSummary);
+    connect(m_addLinkBtn, &QToolButton::clicked, this, &MainWindow::onAddLink);
     m_toolbarLayout->addWidget(m_addSiblingBtn);
     m_toolbarLayout->addWidget(m_addChildBtn);
     m_toolbarLayout->addWidget(m_addSummaryBtn);
+    m_toolbarLayout->addWidget(m_addLinkBtn);
+    // 连线按钮的可用态跟随节点选中集合（0/≥3 禁用，1/2 启用）。
+    connect(m_view, &MindMapView::nodeSelectionChanged, this, &MainWindow::updateAddLinkButtonState);
+    updateAddLinkButtonState();
 
     // --- 【新增】整理按钮 ---
     // 整理功能保留，但入口仅使用 Ctrl+Shift+A。
@@ -672,7 +680,7 @@ void MainWindow::setupPluginSidebar() {
     manageBtn->setCursor(Qt::PointingHandCursor);
     manageBtn->setToolTip(QStringLiteral("打开「设置 → 插件」"));
     connect(manageBtn, &QPushButton::clicked, this, [this]() {
-        openSettingsAtPage(4);  // 4 = 设置里的「插件」页
+        openSettingsAtPage(QStringLiteral("plugins"));
     });
 
     sidebarLayout->addWidget(m_pluginSidebarScroll, 1);
@@ -1126,6 +1134,48 @@ void MainWindow::onAddSummary() {
     }
     m_view->createSummaryFromSelection();
 }
+
+// 【新增】为选中的节点创建关系连线
+// 规则：0 个选中=按钮无效；1 个=进入连线模式（单向箭头，从该节点出发）；
+//       2 个=直接建立双向箭头连线；≥3 个=按钮无效。
+void MainWindow::onAddLink() {
+    if (!m_view || !m_scene) return;
+    // 已在连线模式：再点一次按钮=取消。
+    if (m_view->isInLinkMode()) {
+        m_view->cancelLinkMode();
+        return;
+    }
+    const int selected = m_view->selectedNodeCount();
+    if (selected == 1) {
+        // 先结束编辑：连线起点取的是节点的最终位置。
+        for (auto* item : m_scene->items()) {
+            if (auto* node = dynamic_cast<MindMapNode*>(item)) {
+                if (node->isEditing()) node->finishEdit();
+            }
+        }
+        MindMapNode* from = m_view->selectedNodes().isEmpty() ? nullptr : m_view->selectedNodes().first();
+        if (from) m_view->startLinkMode(from);
+        return;
+    }
+    if (selected == 2) {
+        for (auto* item : m_scene->items()) {
+            if (auto* node = dynamic_cast<MindMapNode*>(item)) {
+                if (node->isEditing()) node->finishEdit();
+            }
+        }
+        m_view->createRelationshipFromSelection();
+        return;
+    }
+    // 0 或 ≥3：无效，什么都不做（按钮平时也是灰的，这里兜底）。
+}
+
+// 【新增】按节点选中数量刷新连线按钮可用态
+void MainWindow::updateAddLinkButtonState() {
+    if (!m_addLinkBtn || !m_view) return;
+    const int selected = m_view->selectedNodeCount();
+    m_addLinkBtn->setEnabled(selected == 1 || selected == 2);
+}
+
 // 【新增】整理布局（全局重排）
 void MainWindow::onArrange() {
     MindMapNode* root = findRoot();
@@ -1145,11 +1195,12 @@ void MainWindow::onArrange() {
 }
 
 void MainWindow::onSettings() {
-    openSettingsAtPage(0);
+    openSettingsAtPage(QStringLiteral("node"));
 }
 
-// pageIndex：0=节点 1=段落 2=主题 3=操作 4=插件（与设置窗口左侧导航顺序一致）。
-void MainWindow::openSettingsAtPage(int pageIndex) {
+// pageId：设置窗口左侧导航的页 id（"node"/"paragraph"/"relationship"/
+// "theme"/"operation"/"plugins"/"update"）。
+void MainWindow::openSettingsAtPage(const QString& pageId) {
     MindMapNode* root = findRoot();
     if (!root) return;
     MindMapSettingsDialog dialog(
@@ -1216,7 +1267,12 @@ void MainWindow::openSettingsAtPage(int pageIndex) {
     connect(&dialog, &MindMapSettingsDialog::miniMapModeChanged, this, [this]() {
         if (m_view) m_view->reloadMiniMapSettings();
     });
-    dialog.setCurrentPage(pageIndex);
+    // 连线外观即时生效：重载样式缓存并刷新画布上所有连线。
+    connect(&dialog, &MindMapSettingsDialog::relationshipStyleChanged, this, []() {
+        MindMapRelationshipItem::loadStylePreferences();
+        MindMapRelationshipItem::refreshAllAppearance();
+    });
+    dialog.setCurrentPageById(pageId);
     dialog.exec();
 }
 

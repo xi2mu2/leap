@@ -164,6 +164,14 @@ static int run() {
     CHECK(empty.findAsset(QStringLiteral("installer")) == nullptr);
     CHECK(empty.findAsset(QStringLiteral("portable")) == nullptr);
 
+    // ---- 7b. GitHub API 路径要保留原始字节（日志靠它报真实字节数） ----
+    //
+    // 走 API 兜底时 trust 固定为 Unverified，不会拿这些字节去验签 ——
+    // 签名只对 latest.json 成立。但如果这里不赋值，日志里"字节=0"就会
+    // 让人误以为响应是空的，排查时平白多绕一圈。
+    CHECK(pre.rawBytes.isEmpty() == false);
+    CHECK(pre.rawBytes == QByteArray(kPrerelease));
+
     // ---- 8. 网盘入口：可选字段，有则解析，无则整块留空 ----
     //
     // 这是国内用户的开加速器替代路径，属于清单里的「展示用」字段：只用来
@@ -208,6 +216,24 @@ static int run() {
     UpdateManifest badNetdisk = UpdateManifest::parse(QByteArray(kBadNetdisk), &error);
     CHECK(badNetdisk.isValid());
     CHECK(!badNetdisk.hasNetdisk());
+
+    // GitHub API 的响应里没有 netdisk 字段（网盘入口在 latest.json 附件里），
+    // 所以 API 路径拿到 Netdisk 为空是正常的；但如果某个镜像把两者合并返回，
+    // 这里也不该崩、该正常解析出来。
+    const char* const kApiMergedNetdisk = R"({
+        "tag_name": "v2.18.6", "name": "leap v2.18.6",
+        "published_at": "2026-12-04T07:37:41Z", "prerelease": false,
+        "html_url": "https://github.com/xi2mu2/leap/releases/tag/v2.18.6",
+        "body": "notes",
+        "netdisk": { "url": "https://wwbjb.lanzout.com/iQyQ64ifcuej", "pwd": "4zby" },
+        "assets": []
+    })";
+    UpdateManifest apiMerged =
+        UpdateManifest::parseGitHubRelease(QByteArray(kApiMergedNetdisk), &error);
+    CHECK(apiMerged.isValid());
+    CHECK(apiMerged.hasNetdisk());
+    CHECK(apiMerged.netdisk.pwd == QLatin1String("4zby"));
+    CHECK(pre.hasNetdisk() == false);
 
     qInfo() << "update manifest tests passed";
     return 0;

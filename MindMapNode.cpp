@@ -1,6 +1,7 @@
 #include "MindMapNode.h"
 #include "MindMapNodeGeometry.h"
 #include "MindMapSummaryItem.h"
+#include "MindMapRelationshipItem.h"
 #include "MindMapImageItem.h"
 #include "MindMapIO.h"
 #include "MindMapFormulaDialog.h"
@@ -15,6 +16,7 @@
 #include <QTextCursor>
 #include <QTextDocumentFragment>
 #include <QTextBlock>
+#include <QTextLayout>
 #include <QApplication>
 #include <QGraphicsView>
 #include <QLineF>
@@ -414,24 +416,27 @@ MindMapNode::MindMapNode(const QString& text, MindMapNode* parent)
 MindMapNode::~MindMapNode() {
     nodeLiveRegistry().remove(this);
 
+    // 关系连线兜底回收：正常路径由命令的 RelationshipPrune 在删除前
+    // 摘除；这里只兜「仍挂在文档树上却直接析构」的端点（此时 m_parent
+    // 尚在，能沿父链找到根）。本节点连同子孙即将一起消失，故按子树
+    // 匹配端点。
+    if (m_parent) {
+        if (MindMapNode* root = getRoot()) root->removeRelationshipsTouchingSubtree(this);
+    }
+
     if (m_hoverOwner) {
         MindMapHoverTracker* hoverOwner = m_hoverOwner;
         m_hoverOwner = nullptr;
         hoverOwner->forgetNode(this);
     }
 
-    // 视图侧为概要作用框保留了两条反向裸指针（边界拖拽中的节点、当前悬停的
-    // 作用框图元）。撤销、删除、清场景都会把本节点连同作用框一起销毁，
-    // 不去通知就会留下悬空指针，之后一次 mouseMove/mouseRelease 即崩溃。
-    if (scene()) {
-        const auto views = scene()->views();
-        for (QGraphicsView* view : views) {
-            if (auto* mindMapView = qobject_cast<MindMapView*>(view)) {
-                if (m_summaryItem) mindMapView->forgetSummaryItem(m_summaryItem);
-                mindMapView->forgetNode(this);
-            }
-        }
-    }
+    // 视图为节点/作用框保留了一批反向裸指针（拖动、框选、概要边界拖拽、
+    // 悬停作用框、连线起点与端点拖动原节点）。撤销删除时子树已被
+    // removeItem 摘出场景，此时 scene() 是空指针，旧写法靠 scene()->views()
+    // 一个视图都通知不到，裸指针就留在了视图里 —— 下一次 mouseMove 解引用
+    // 即 0xc0000005 闪退。改为按存活视图表无条件通知。
+    MindMapView::notifyNodeGoingAway(this);
+    if (m_summaryItem) MindMapView::notifySummaryItemGoingAway(m_summaryItem);
 
     if (m_parent) {
         // 概要节点挂在 m_summaries 上，普通节点的 m_children 里没有它。
@@ -441,6 +446,18 @@ MindMapNode::~MindMapNode() {
 
     // 作用框/括号是挂在场景上的独立图元，必须在这里显式回收。
     detachSummaryItem();
+
+    // 关系连线图元由根节点持有。根析构时子节点的 m_parent 会先被置空，
+    // 端点析构将找不到根，所以必须在这里、子节点消亡之前整体回收
+    // （连线析构会自行通知视图 forgetRelationshipItem 并从场景摘除）。
+    // 非根节点走到这里时列表必为空（连线只挂根）。
+    if (m_parent == nullptr) {
+        QVector<MindMapRelationshipItem*> relationships = m_relationshipItems;
+        m_relationshipItems.clear();
+        for (auto* rel : relationships) {
+            delete rel;
+        }
+    }
 
     // 【修复】清理所有 Block 之前，先解除 Image/Formula item 的 Qt 父子关系
     // 避免 block 析构时和 MindMapNode 析构时的 double-free
@@ -1577,21 +1594,32 @@ void MindMapNode::calcNodeSize() {
                 QTextDocument* document = tb->textItem()->document();
                 for (QTextBlock paragraph = document->begin(); paragraph.isValid(); paragraph = paragraph.next()) {
                     qreal paragraphWidth = 0;
-                    for (auto it = paragraph.begin(); !it.atEnd(); ++it) {
-                        const QTextFragment fragment = it.fragment();
-                        if (!fragment.isValid()) continue;
-                        QFont fragmentFont = font;
-                        const QTextCharFormat format = fragment.charFormat();
-                        const QStringList families = format.fontFamilies().toStringList();
-                        if (format.hasProperty(QTextFormat::FontFamilies) && !families.isEmpty())
-                            fragmentFont.setFamily(families.first());
-                        if (format.hasProperty(QTextFormat::FontPointSize))
-                            fragmentFont.setPointSizeF(format.fontPointSize());
-                        if (format.hasProperty(QTextFormat::FontWeight))
-                            fragmentFont.setWeight(static_cast<QFont::Weight>(format.fontWeight()));
-                        if (format.hasProperty(QTextFormat::FontItalic))
-                            fragmentFont.setItalic(format.fontItalic());
-                        paragraphWidth += QFontMetricsF(fragmentFont).horizontalAdvance(fragment.text());
+                    // 输入法预输入（拼音）不在 QTextDocument 的正文里，而是叠在光标
+                    // 所在块的 QTextLayout preedit area 上。尺寸计算必须把它当成
+                    // 已经提交的字符：按布局行宽求和即可得到自然宽度；预输入替换
+                    // 选区时，布局已经按替换后的内容计算，无需另行扣减。
+                    QTextLayout* paragraphLayout = paragraph.layout();
+                    if (paragraphLayout && !paragraphLayout->preeditAreaText().isEmpty()) {
+                        for (int line = 0; line < paragraphLayout->lineCount(); ++line) {
+                            paragraphWidth += paragraphLayout->lineAt(line).naturalTextWidth();
+                        }
+                    } else {
+                        for (auto it = paragraph.begin(); !it.atEnd(); ++it) {
+                            const QTextFragment fragment = it.fragment();
+                            if (!fragment.isValid()) continue;
+                            QFont fragmentFont = font;
+                            const QTextCharFormat format = fragment.charFormat();
+                            const QStringList families = format.fontFamilies().toStringList();
+                            if (format.hasProperty(QTextFormat::FontFamilies) && !families.isEmpty())
+                                fragmentFont.setFamily(families.first());
+                            if (format.hasProperty(QTextFormat::FontPointSize))
+                                fragmentFont.setPointSizeF(format.fontPointSize());
+                            if (format.hasProperty(QTextFormat::FontWeight))
+                                fragmentFont.setWeight(static_cast<QFont::Weight>(format.fontWeight()));
+                            if (format.hasProperty(QTextFormat::FontItalic))
+                                fragmentFont.setItalic(format.fontItalic());
+                            paragraphWidth += QFontMetricsF(fragmentFont).horizontalAdvance(fragment.text());
+                        }
                     }
                     naturalW = qMax(naturalW, paragraphWidth);
                 }
@@ -1628,44 +1656,14 @@ void MindMapNode::calcNodeSize() {
         block->setCachedHeight(h);
     }
 
-    if (m_blocks.isEmpty()) {
-        qreal h = 40;
-        qreal w = h * 0.5;
-        setRect(0, 0, w, h);
-        m_nodeSizeCache.markClean();
-        return;
-    }
-
     // Keep vertical breathing room proportional to the active font size.
     qreal h = totalHeight + verticalTextMargin();
     if (h < 40) h = 40;
 
-    bool allEmpty = true;
-    for (auto* block : m_blocks) {
-        if (block->type() == BlockType::Text) {
-            if (!static_cast<TextBlock*>(block)->isEmpty()) {
-                allEmpty = false;
-                break;
-            }
-        } else {
-            allEmpty = false;
-            break;
-        }
-    }
-
-    if (allEmpty) {
-        qreal w = h * 0.5;
-        setRect(0, 0, w, h);
-        // 【修复】空节点也要设置文本块宽度，避免后续添加内容时宽度未初始化
-        for (auto* block : m_blocks) {
-            if (block->type() == BlockType::Text) {
-                auto* tb = static_cast<TextBlock*>(block);
-                tb->textItem()->setFixedTextWidth(w - textHMargin);
-            }
-        }
-    } else {
-        setRect(0, 0, nodeWidth, h);
-    }
+    // 空节点与一般节点走同一条尺寸通道：宽度只由文字宽度/内容宽度决定，
+    // 高度由实际文本布局决定。预输入已经计入自然宽度，因此拼音阶段与
+    // 已提交文字的排版完全一致。
+    setRect(0, 0, nodeWidth, h);
     updateBlockLayout();
     m_nodeSizeCache.markClean();
 }
@@ -1806,6 +1804,16 @@ void MindMapNode::setNodeSelected(bool selected) {
     if (m_summaryItem) m_summaryItem->refreshState();
     if (selected) {
         setFocus();
+    }
+    // 选中集合变化通知视图（零延时 timer 合并防抖），视图发
+    // nodeSelectionChanged 信号，工具栏连线按钮据此刷新灰/亮。
+    if (scene()) {
+        const auto views = scene()->views();
+        for (auto* view : views) {
+            if (auto* mapView = dynamic_cast<MindMapView*>(view)) {
+                mapView->notifyNodeSelectionChanged();
+            }
+        }
     }
 }
 
@@ -2309,6 +2317,64 @@ void MindMapNode::updateAllEdges() {
         if (summary) summary->updateAllEdges();
     }
     updateEdges();
+    // 关系连线几何跟随一切节点位置变化：挂在 updateAllEdges() 末尾
+    // （仅根执行），单点覆盖 relayout/折叠/拖拽/方向键/宽度调整等
+    // 全部路径——这些路径最终都会走到 updateAllEdges()。
+    if (m_parent == nullptr) updateAllRelationshipsGeometry();
+}
+
+void MindMapNode::addRelationship(MindMapRelationshipItem* item) {
+    if (!item || m_relationshipItems.contains(item)) return;
+    m_relationshipItems.append(item);
+    if (scene() && item->scene() != scene()) scene()->addItem(item);
+    item->updateGeometry();
+}
+
+void MindMapNode::removeRelationship(MindMapRelationshipItem* item) {
+    if (!item) return;
+    const int idx = m_relationshipItems.indexOf(item);
+    if (idx < 0) return;
+    m_relationshipItems.removeAt(idx);
+    // 图元与本节点脱钩（可能仍被调用方暂存）：先让视图忘掉它。
+    MindMapView::notifyRelationshipItemGoingAway(item);
+    if (item->scene()) item->scene()->removeItem(item);
+}
+
+void MindMapNode::updateAllRelationshipsGeometry() {
+    // 仅根节点持有连线列表；防御性早退。
+    if (m_parent != nullptr) return;
+    for (auto* rel : m_relationshipItems) {
+        if (rel && MindMapRelationshipItem::isLive(rel)) rel->updateGeometry();
+    }
+}
+
+QVector<MindMapRelationshipItem*> MindMapNode::takeRelationshipsTouchingSubtree(MindMapNode* subtreeRoot) {
+    QVector<MindMapRelationshipItem*> taken;
+    if (m_parent != nullptr || !subtreeRoot) return taken;
+    const auto endpointInside = [subtreeRoot](MindMapNode* endpoint) {
+        for (MindMapNode* n = endpoint; n; n = n->parentNode()) {
+            if (n == subtreeRoot) return true;
+        }
+        return false;
+    };
+    for (int i = m_relationshipItems.size() - 1; i >= 0; --i) {
+        MindMapRelationshipItem* rel = m_relationshipItems.at(i);
+        if (!rel || !MindMapRelationshipItem::isLive(rel)) continue;
+        if (endpointInside(rel->fromNode()) || endpointInside(rel->toNode())) {
+            taken.prepend(rel);
+            m_relationshipItems.removeAt(i);
+        }
+    }
+    return taken;
+}
+
+void MindMapNode::removeRelationshipsTouchingSubtree(MindMapNode* subtreeRoot) {
+    const auto taken = takeRelationshipsTouchingSubtree(subtreeRoot);
+    for (auto* rel : taken) {
+        // 即将 delete：析构里会无条件通知视图，这里不必重复。
+        if (rel && rel->scene()) rel->scene()->removeItem(rel);
+        delete rel;
+    }
 }
 
 void MindMapNode::updateEdges() {

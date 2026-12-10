@@ -2,6 +2,7 @@
 #include "MindMapFormulaDialog.h"
 #include "LeapVersion.h"
 #include "MindMapNode.h"
+#include "MindMapRelationshipItem.h"
 #include "MindMapImageItem.h"
 #include "MindMapBlock.h"
 #include "PerformanceMetrics.h"
@@ -35,6 +36,34 @@ static int countNodes(const QJsonObject& obj) {
         count += countNodes(summary.toObject());
     }
     return count;
+}
+
+// 按保存时的规则反推节点 ID：根 "1"、子 "1.2"、概要 "1.s1"。
+// 与 serialize() 生成 children/summaries ID 的方式完全一致。
+static QString nodeIdFor(const MindMapNode* node) {
+    if (!node) return QString();
+    const MindMapNode* parent = node->parentNode();
+    if (!parent) return QStringLiteral("1");
+    const int index = parent->childNodes().indexOf(const_cast<MindMapNode*>(node));
+    if (index >= 0) return nodeIdFor(parent) + "." + QString::number(index + 1);
+    const int sIndex = parent->summaryNodes().indexOf(const_cast<MindMapNode*>(node));
+    if (sIndex >= 0) return nodeIdFor(parent) + ".s" + QString::number(sIndex + 1);
+    return QString();
+}
+
+// 整树建好后收集 位置式ID → 节点 的映射，供关系连线反查端点。
+static void collectNodeIds(MindMapNode* node, const QString& id,
+                           QHash<QString, MindMapNode*>& map) {
+    if (!node) return;
+    map.insert(id, node);
+    const auto children = node->childNodes();
+    for (int i = 0; i < children.size(); ++i) {
+        collectNodeIds(children[i], id + "." + QString::number(i + 1), map);
+    }
+    const auto summaries = node->summaryNodes();
+    for (int i = 0; i < summaries.size(); ++i) {
+        collectNodeIds(summaries[i], id + ".s" + QString::number(i + 1), map);
+    }
 }
 
 
@@ -176,6 +205,59 @@ QJsonObject MindMapIO::serialize(MindMapNode* root, const QString& idPrefix) {
             summaries.append(summaryObj);
         }
         obj["summaries"] = summaries;
+    }
+
+    // 关系连线挂在文档根上、可跨任意分支；端点用与 children/summaries
+    // 同一套位置式 ID 记录，结构变化后重新打开文件仍能还原到同一对节点。
+    // 只在文档根（idPrefix=="1"）时写：剪贴板子树拷贝不带连线，避免粘贴出悬空端点。
+    if (!root->parentNode() && idPrefix == QStringLiteral("1")
+        && !root->relationshipItems().isEmpty()) {
+        QJsonArray relationships;
+        for (const auto* rel : root->relationshipItems()) {
+            if (!MindMapRelationshipItem::isLive(rel)) continue;
+            const MindMapNode* from = rel->fromNode();
+            const MindMapNode* to = rel->toNode();
+            if (!from || !to) continue;
+            QJsonObject relObj;
+            relObj["from"] = nodeIdFor(from);
+            relObj["to"] = nodeIdFor(to);
+            relObj["arrowFrom"] = rel->arrowAtFrom();
+            relObj["arrowTo"] = rel->arrowAtTo();
+            if (!rel->label().isEmpty()) relObj["label"] = rel->label();
+            relObj["labelT"] = rel->labelT();
+            // 手动弯度才写 bends（自动模式不写字段，文件保持精简）。
+            // 定制弯度写 h1/h2 绝对坐标；默认弧（manual+非定制）只写
+            // default=true 标记，手柄位置由加载后按当前几何重导出。
+            if (rel->hasCustomizedBends()) {
+                QJsonObject bends;
+                QJsonObject h1;
+                h1["x"] = rel->bendHandlePos(0).x();
+                h1["y"] = rel->bendHandlePos(0).y();
+                QJsonObject h2;
+                h2["x"] = rel->bendHandlePos(1).x();
+                h2["y"] = rel->bendHandlePos(1).y();
+                bends["h1"] = h1;
+                bends["h2"] = h2;
+                relObj["bends"] = bends;
+            } else if (rel->hasManualBends()) {
+                QJsonObject bends;
+                bends["default"] = true;
+                relObj["bends"] = bends;
+            }
+            // 固定端点才写 anchor（自动模式不写字段，文件保持精简）。
+            if (rel->isFromPinned()) {
+                QJsonObject anchor;
+                anchor["angle"] = rel->fromAngle();
+                relObj["anchorFrom"] = anchor;
+            }
+            if (rel->isToPinned()) {
+                QJsonObject anchor;
+                anchor["angle"] = rel->toAngle();
+                relObj["anchorTo"] = anchor;
+            }
+            relationships.append(relObj);
+        }
+        obj["relationships"] = relationships;
     }
     return obj;
 }
@@ -320,7 +402,8 @@ static void cacheLoadedContent(MindMapNode* node, const QJsonObject& obj) {
     }
     if (compatible) {
         QJsonObject local = obj;
-        for (const char* key : {"id", "version", "children", "summaries", "expanded", "styles",
+        for (const char* key : {"id", "version", "children", "summaries", "relationships",
+                                "expanded", "styles",
                                 "_copyright", "_timestamp", "_signature"}) {
             local.remove(QLatin1String(key));
         }
@@ -361,6 +444,54 @@ MindMapNode* MindMapIO::deserialize(const QJsonObject& obj, QGraphicsScene* scen
     // 序列化缓存失效，放在后面会把刚装好的缓存清掉。
     if (node) node->applyLevelStyles(node->levelStyles());
     cacheLoadedContent(node, obj);
+
+    // 关系连线：整棵树建好、样式刷完之后再解析；端点按保存时的位置式 ID 反查。
+    // 剪贴板子树拷贝不含 relationships，这里自然跳过。
+    const QJsonArray relationships = obj.value("relationships").toArray();
+    if (node && !relationships.isEmpty()) {
+        QHash<QString, MindMapNode*> nodesById;
+        collectNodeIds(node, QStringLiteral("1"), nodesById);
+        for (const auto& value : relationships) {
+            const QJsonObject relObj = value.toObject();
+            MindMapNode* from = nodesById.value(relObj.value("from").toString());
+            MindMapNode* to = nodesById.value(relObj.value("to").toString());
+            if (!from || !to || from == to) continue;
+            auto* rel = new MindMapRelationshipItem(from, to);
+            rel->setArrowAtFrom(relObj.value("arrowFrom").toBool(false));
+            rel->setArrowAtTo(relObj.value("arrowTo").toBool(true));
+            rel->setLabel(relObj.value("label").toString());
+            rel->setLabelT(relObj.value("labelT").toDouble(0.5));
+            // 手动弯度：先 setBendManual(0) 转手动（另一柄自动初始化到
+            // 默认曲线 2/3 处），再写第二柄，保证两柄都来自文件。
+            // 手动弯度：h1/h2 = 定制手柄（绝对坐标，不再自适应）；
+            // default=true = 默认弧（手柄按当前几何重导出）；
+            // 无 bends 字段 = 自动模式（一期浅 S）。旧版文件的
+            // h1/h2 一律按定制读（决策 B：保存时的绝对位置原样还原）。
+            const QJsonObject bends = relObj.value("bends").toObject();
+            if (bends.contains("h1") && bends.contains("h2")) {
+                const QJsonObject h1 = bends.value("h1").toObject();
+                const QJsonObject h2 = bends.value("h2").toObject();
+                rel->setBendManual(0, QPointF(h1.value("x").toDouble(), h1.value("y").toDouble()));
+                rel->setBendManual(1, QPointF(h2.value("x").toDouble(), h2.value("y").toDouble()));
+            } else if (bends.value("default").toBool(false)) {
+                // 默认弧：转手动 + 弧形标记；此刻 updateGeometry 在
+                // 半途布局上算一次弧，布局定稿后 updateAllEdges 会
+                // 按最终几何重导出（与 anchorFrom 的 setFromPinned
+                // 同一模式）。
+                rel->resetBends();
+            }
+            // 固定端点（钉在节点边框上）：有 anchor 字段才固定，缺省为自动。
+            const QJsonObject anchorFrom = relObj.value("anchorFrom").toObject();
+            if (anchorFrom.contains("angle")) {
+                rel->setFromPinned(true, anchorFrom.value("angle").toDouble());
+            }
+            const QJsonObject anchorTo = relObj.value("anchorTo").toObject();
+            if (anchorTo.contains("angle")) {
+                rel->setToPinned(true, anchorTo.value("angle").toDouble());
+            }
+            node->addRelationship(rel);
+        }
+    }
     return node;
 }
 

@@ -233,6 +233,9 @@ void MindMapSettingsDialog::buildUi() {
     m_pageDefs.append({QStringLiteral("paragraph"), QStringLiteral("段落"),
                        QStringLiteral("控制节点内文本的排版方式。"), true,
                        wrapPage(buildParagraphPage())});
+    m_pageDefs.append({QStringLiteral("relationship"), QStringLiteral("连线"),
+                       QStringLiteral("调整节点间关系连线的外观。"), false,
+                       wrapPage(buildRelationshipPage())});
     m_pageDefs.append({QStringLiteral("theme"), QStringLiteral("主题"),
                        QStringLiteral("选择应用的整体明暗外观。"), false,
                        wrapPage(buildThemePage())});
@@ -652,6 +655,67 @@ QWidget* MindMapSettingsDialog::buildParagraphPage() {
     layout->addWidget(layoutCard);
 
     layout->addWidget(makePageNote(page));
+    layout->addStretch(1);
+    return page;
+}
+
+// 连线页：关系连线（XMind 式跨分支连线）的外观偏好。
+// 与节点样式不同，这些是全局 QSettings 偏好而不是每文档样式：
+// 连线颜色默认跟随主题，也可换成固定自定义色；线宽与实线/虚线即时可调。
+// 「应用」时逐项与 QSettings 比对，有变化才落盘并发 relationshipStyleChanged()。
+QWidget* MindMapSettingsDialog::buildRelationshipPage() {
+    auto* page = new QWidget;
+    auto* layout = new QVBoxLayout(page);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(14);
+
+    QSettings settings;
+    QGridLayout* grid = nullptr;
+    QWidget* card = createGroupCard(QStringLiteral("线条"), &grid);
+
+    // 颜色跟随主题（默认开）：开时用主题的分支连线色，关时用下面的自定义色。
+    m_relationshipFollowTheme = new ToggleSwitch(page);
+    m_relationshipFollowTheme->setCheckedInstant(
+        settings.value(QStringLiteral("relationshipColorFollowTheme"), true).toBool());
+    auto* followRow = new QWidget(page);
+    auto* followRowLayout = new QHBoxLayout(followRow);
+    followRowLayout->setContentsMargins(0, 0, 0, 0);
+    followRowLayout->setSpacing(8);
+    followRowLayout->addWidget(m_relationshipFollowTheme, 0);
+    followRowLayout->addStretch(1);
+    addFormRow(grid, 0, QStringLiteral("颜色跟随主题"), followRow,
+               QStringLiteral("关闭后使用自定义颜色，不再随明暗主题切换。"));
+
+    m_relationshipColor = new ColorField(page);
+    m_relationshipColor->setFieldLabel(QStringLiteral("连线颜色"));
+    m_relationshipColor->setDefaultColor(QColor(0, 0, 139));
+    m_relationshipColor->setColor(QColor(settings.value(
+        QStringLiteral("relationshipColor"), QStringLiteral("#00008b")).toString()));
+    m_relationshipColor->setEnabled(!m_relationshipFollowTheme->isChecked());
+    addFormRow(grid, 1, QStringLiteral("线条颜色"), m_relationshipColor);
+    // 开关切换时同步自定义色字段的可用态。
+    connect(m_relationshipFollowTheme, &ToggleSwitch::toggled, this, [this](bool on) {
+        if (m_relationshipColor) m_relationshipColor->setEnabled(!on);
+    });
+
+    m_relationshipWidth = new QDoubleSpinBox(page);
+    m_relationshipWidth->setRange(1.0, 5.0);
+    m_relationshipWidth->setSingleStep(0.5);
+    m_relationshipWidth->setDecimals(1);
+    m_relationshipWidth->setSuffix(QStringLiteral(" px"));
+    m_relationshipWidth->setValue(
+        settings.value(QStringLiteral("relationshipLineWidth"), 2.5).toDouble());
+    addFormRow(grid, 2, QStringLiteral("线宽"), m_relationshipWidth,
+               QStringLiteral("1.0 – 5.0 像素，默认 2.5。"));
+
+    m_relationshipDash = new SegmentedControl(page);
+    m_relationshipDash->addItem(QStringLiteral("实线"), QStringLiteral("solid"));
+    m_relationshipDash->addItem(QStringLiteral("虚线"), QStringLiteral("dashed"));
+    m_relationshipDash->setCurrentData(settings.value(
+        QStringLiteral("relationshipLineStyle"), QStringLiteral("solid")));
+    addFormRow(grid, 3, QStringLiteral("线型"), m_relationshipDash);
+
+    layout->addWidget(card);
     layout->addStretch(1);
     return page;
 }
@@ -1523,6 +1587,16 @@ void MindMapSettingsDialog::setCurrentPage(int pageIndex) {
     m_nav->setCurrentRow(pageIndex);
 }
 
+// 按页 id 停在某一页：页序调整（插页）后下标会漂移，外部入口一律用 id。
+void MindMapSettingsDialog::setCurrentPageById(const QString& pageId) {
+    for (int i = 0; i < m_pageDefs.size(); ++i) {
+        if (m_pageDefs.at(i).id == pageId) {
+            setCurrentPage(i);
+            return;
+        }
+    }
+}
+
 void MindMapSettingsDialog::addNavItem(const QString& text, int pageIndex) {
     auto* item = new QListWidgetItem(text, m_nav);
     item->setData(Qt::UserRole, pageIndex);
@@ -1670,6 +1744,43 @@ void MindMapSettingsDialog::applyChanges() {
             emit miniMapModeChanged();
         }
     }
+
+    // 连线外观：与显示方式一样即时生效——变化时发信号，
+    // 主窗口重载连线样式缓存并刷新画布上所有连线。
+    bool relationshipChanged = false;
+    if (m_relationshipFollowTheme) {
+        const bool follow = m_relationshipFollowTheme->isChecked();
+        if (settings.value(QStringLiteral("relationshipColorFollowTheme"), true).toBool() != follow) {
+            settings.setValue(QStringLiteral("relationshipColorFollowTheme"), follow);
+            relationshipChanged = true;
+        }
+    }
+    if (m_relationshipColor) {
+        const QColor color = m_relationshipColor->color();
+        const QColor stored(settings.value(QStringLiteral("relationshipColor"),
+                                            QStringLiteral("#00008b")).toString());
+        if (stored != color) {
+            settings.setValue(QStringLiteral("relationshipColor"), color.name());
+            relationshipChanged = true;
+        }
+    }
+    if (m_relationshipWidth) {
+        const qreal width = m_relationshipWidth->value();
+        if (!qFuzzyCompare(settings.value(QStringLiteral("relationshipLineWidth"), 2.5).toDouble() + 1.0,
+                           width + 1.0)) {
+            settings.setValue(QStringLiteral("relationshipLineWidth"), width);
+            relationshipChanged = true;
+        }
+    }
+    if (m_relationshipDash) {
+        const QString lineStyle = m_relationshipDash->currentData().toString();
+        if (settings.value(QStringLiteral("relationshipLineStyle"),
+                           QStringLiteral("solid")).toString() != lineStyle) {
+            settings.setValue(QStringLiteral("relationshipLineStyle"), lineStyle);
+            relationshipChanged = true;
+        }
+    }
+    if (relationshipChanged) emit relationshipStyleChanged();
 
     // 导入 / 导出三个开关：与其它项一样在「应用」时落盘。
     // 保留图片 / 不保留图片两个开关在任何时候都落盘：它们既是「记住」时直接套用的

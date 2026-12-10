@@ -2,8 +2,11 @@
 
 #include "MindMapBlock.h"
 #include "MindMapNode.h"
+#include "MindMapRelationshipItem.h"
 
+#include <QHash>
 #include <QJsonArray>
+#include <QRegularExpression>
 #include <QTextBlock>
 #include <QTextDocument>
 #include <QTextFragment>
@@ -30,6 +33,14 @@ const QString kEmptyLabelEntity = QStringLiteral("#8203;");
 
 // 零宽空格：导入时用来判断“标签其实什么都没有”
 const QChar kZeroWidthSpace(0x200B);
+
+// 关系连线导出行（“n1 ---|关联| n2”这类 flowchart 边语法）：
+// mindmap 语法没有连线概念，导入时跳过这些行并计数提示。
+bool isRelationshipEdgeLine(const QString& trimmed) {
+    static const QRegularExpression re(
+        QStringLiteral("^\\S+\\s+(---|-->|<--|<-->|-\\.->|-\\.-|==>|==)"));
+    return re.match(trimmed).hasMatch();
+}
 
 struct TempNode {
     QString rawLabel;      // 未解码的标签（可能含 $$ 与 <br/>）
@@ -345,6 +356,7 @@ MermaidParseResult MindMapMermaidImporter::parse(const QString& text) {
     int firstBadLine = 0;
     int formulaCount = 0;
     int droppedFormulas = 0;
+    int skippedEdgeCount = 0;
 
     TempNode* lastNode = nullptr;   // 上一行解析出的节点，用于吸收独立的装饰行
     bool sawKeyword = false;
@@ -363,6 +375,11 @@ MermaidParseResult MindMapMermaidImporter::parse(const QString& text) {
             continue;
         }
         if (skippingBlock) continue;
+        // 关系连线导出行（n1 ---|关联| n2）：mindmap 无法表达，跳过并计数。
+        if (isRelationshipEdgeLine(trimmed)) {
+            ++skippedEdgeCount;
+            continue;
+        }
 
         if (!sawKeyword) {
             if (trimmed == QLatin1String("mindmap") || trimmed.startsWith(QStringLiteral("mindmap "))) {
@@ -520,6 +537,10 @@ MermaidParseResult MindMapMermaidImporter::parse(const QString& text) {
         warnings.append(QStringLiteral("有 %1 行无法解析，已跳过（从第 %2 行开始）。")
                             .arg(badLineCount).arg(firstBadLine));
     }
+    if (skippedEdgeCount > 0) {
+        warnings.append(QStringLiteral("已跳过 %1 行关系连线（Mermaid mindmap 语法没有连线概念，无法导入）。")
+                            .arg(skippedEdgeCount));
+    }
 
     result.warnings = warnings;
     return result;
@@ -555,10 +576,12 @@ QString MindMapMermaidExporter::toText(MindMapNode* root, QStringList* warnings)
     lines.append(QStringLiteral("mindmap"));
 
     int nextId = 1;
+    QHash<MindMapNode*, QString> idMap;   // 节点 → n1/n2…，供关系连线引用
     std::function<void(MindMapNode*, int)> emitNode = [&](MindMapNode* node, int depth) {
         QString label = nodeLabel(node, &imageCount, &richCount, &formulaCount);
         const QString indent(depth * 2, QLatin1Char(' '));
         const QString id = QStringLiteral("n%1").arg(nextId++);
+        idMap.insert(node, id);
         if (label.trimmed().isEmpty()) {
             // 空节点（新建后没填字、只有图片块、只有空公式）Mermaid 解析不了，
             // 用零宽空格实体占位；不能走 escapeQuotedLabel()，否则 # 会被转义。
@@ -574,6 +597,54 @@ QString MindMapMermaidExporter::toText(MindMapNode* root, QStringList* warnings)
         for (MindMapNode* child : node->childNodes()) emitNode(child, depth + 1);
     };
     emitNode(root, 0);
+
+    // 关系连线：Mermaid mindmap 语法没有连线概念，用 flowchart 的边语法
+    // 追加在正文之后（n1 ---|标签| n2）。箭头方向映射：
+    // 无箭头=---、起点→终点=-->、终点→起点=<--、双向=<-->。
+    // 概要节点不导出到 Mermaid，端点是概要的连线只能跳过并提示。
+    int relExported = 0;
+    int relSkipped = 0;
+    QStringList edgeLines;
+    for (MindMapRelationshipItem* rel : root->relationshipItems()) {
+        if (!MindMapRelationshipItem::isLive(rel)) continue;
+        MindMapNode* from = rel->fromNode();
+        MindMapNode* to = rel->toNode();
+        if (!MindMapNode::isLive(from) || !MindMapNode::isLive(to)) {
+            ++relSkipped;
+            continue;
+        }
+        const QString fromId = idMap.value(from);
+        const QString toId = idMap.value(to);
+        if (fromId.isEmpty() || toId.isEmpty()) {
+            ++relSkipped;
+            continue;
+        }
+        QString op;
+        if (rel->arrowAtFrom() && rel->arrowAtTo()) op = QStringLiteral("<-->");
+        else if (rel->arrowAtTo()) op = QStringLiteral("-->");
+        else if (rel->arrowAtFrom()) op = QStringLiteral("<--");
+        else op = QStringLiteral("---");
+        QString label = rel->label();
+        label.replace(QLatin1Char('\n'), QLatin1Char(' '));
+        if (!label.isEmpty()) {
+            if (label.contains(QLatin1Char('|')) || label.contains(QLatin1Char('"'))) {
+                // 标签里有 | 或 " 时用引号包裹，避免破坏 |…| 边标签语法。
+                label.replace(QLatin1Char('"'), QStringLiteral("\\\""));
+                edgeLines.append(fromId + QLatin1Char(' ') + op +
+                                 QStringLiteral("|\"") + label + QStringLiteral("\"| ") + toId);
+            } else {
+                edgeLines.append(fromId + QLatin1Char(' ') + op + QLatin1Char('|') +
+                                 label + QStringLiteral("| ") + toId);
+            }
+        } else {
+            edgeLines.append(fromId + QLatin1Char(' ') + op + QLatin1Char(' ') + toId);
+        }
+        ++relExported;
+    }
+    if (!edgeLines.isEmpty()) {
+        lines.append(QString());
+        lines.append(edgeLines);
+    }
 
     if (warnings) {
         if (imageCount > 0) {
@@ -594,6 +665,16 @@ QString MindMapMermaidExporter::toText(MindMapNode* root, QStringList* warnings)
         if (collapsedCount > 0) {
             warnings->append(QStringLiteral("有 %1 个折叠节点会按展开状态导出（Mermaid 没有折叠概念）。")
                                  .arg(collapsedCount));
+        }
+        if (relExported > 0) {
+            warnings->append(QStringLiteral(
+                                 "有 %1 条关系连线以边语法追加在 mindmap 正文之后（Mermaid mindmap 本身不支持连线，"
+                                 "部分渲染器可能忽略或报错）。")
+                                 .arg(relExported));
+        }
+        if (relSkipped > 0) {
+            warnings->append(QStringLiteral("有 %1 条关系连线的端点（概要节点）未导出到 Mermaid，已跳过。")
+                                 .arg(relSkipped));
         }
     }
 

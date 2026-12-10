@@ -25,8 +25,11 @@ tools\make_manifest.bat
 
 5. 上传：
 
+cd D:\projects\leap_current
 $env:GH_TOKEN = "<你的 token>"
-.\release_upload.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File .\release_upload.ps1
+
+   不要用记事本把 token 写进这个文件，GitHub 的密钥扫描会拒绝整个推送。
 
    脚本会自动上传 4 个附件（zip、setup.exe、latest.json、latest.json.sig），不用手工操作。
    如果这个 Release 已经存在、要覆盖同名附件，就加 -Force：

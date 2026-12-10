@@ -101,6 +101,7 @@ UpdatePage::UpdatePage(QWidget* parent)
 
     connect(m_downloadButton, &QPushButton::clicked, this, &UpdatePage::onDownloadClicked);
     connect(m_cancelButton, &QPushButton::clicked, this, &UpdatePage::onCancelDownloadClicked);
+    connect(m_openFolderButton, &QPushButton::clicked, this, &UpdatePage::onOpenFolderClicked);
     connect(m_netdiskButton, &QPushButton::clicked, this, &UpdatePage::onOpenNetdiskClicked);
 
     refreshLocalState();
@@ -219,6 +220,12 @@ QWidget* UpdatePage::buildDownloadCard() {
     m_cancelButton->setCursor(Qt::PointingHandCursor);
     m_cancelButton->setVisible(false);
     row->addWidget(m_cancelButton);
+
+    m_openFolderButton = new QPushButton(QStringLiteral("打开所在文件夹"), m_downloadRow);
+    m_openFolderButton->setObjectName(QStringLiteral("openFolderButton"));
+    m_openFolderButton->setCursor(Qt::PointingHandCursor);
+    m_openFolderButton->setVisible(false);
+    row->addWidget(m_openFolderButton);
 
     row->addStretch(1);
     outer->addLayout(row);
@@ -374,6 +381,43 @@ void UpdatePage::onOpenNetdiskClicked() {
     }
 }
 
+// 打开安装包所在目录。
+//
+// 只打开目录、不直接启动安装包：安装程序无法替换正在运行的 exe（Windows 映像锁），
+// 而 leap 目前既没有 AppMutex 也没有单实例保护，用户在 leap 还开着时启动安装，
+// 会落进「leap.exe 被跳过、DLL 已更新」的版本不一致状态，或者装完双开。
+// 等做了退出序列（保存确认 → 启动安装 → 退出自身）再把「直接安装」摆上来。
+void UpdatePage::onOpenFolderClicked() {
+    const QString filePath = m_lastDownload.filePath;
+    if (filePath.isEmpty()) {
+        return;
+    }
+
+    const QFileInfo info(filePath);
+    // 临时目录会被系统清理策略或用户手动清掉，文件可能已经不在了。
+    // 不先检查就直接 openUrl，用户会看到一个静默无反应或者系统的报错弹窗。
+    if (!info.exists()) {
+        logUpdate(QStringLiteral("安装包已不在临时目录：%1").arg(filePath));
+        QMessageBox::information(
+            this, QStringLiteral("安装包已不存在"),
+            QStringLiteral("下载的安装包已不在临时目录（可能被系统清理了）。\n请点击「下载并校验」重新下载。\n\n原路径：\n%1")
+                .arg(filePath));
+        // 把下载按钮换回来，用户可以直接重下。
+        m_lastDownload = DownloadResult();
+        m_progressLabel->setToolTip(QString());
+        refreshDownloadAffordance();
+        return;
+    }
+
+    const QString dir = info.absolutePath();
+    logUpdate(QStringLiteral("用户打开了安装包所在目录：%1").arg(dir));
+    if (!QDesktopServices::openUrl(QUrl::fromLocalFile(dir))) {
+        QMessageBox::information(
+            this, QStringLiteral("打开文件夹失败"),
+            QStringLiteral("无法自动打开文件夹，请手动定位到：\n%1").arg(dir));
+    }
+}
+
 void UpdatePage::onOpenLogClicked() {
     const QString path = updateLogFilePath();
     if (path.isEmpty()) {
@@ -423,15 +467,24 @@ bool UpdatePage::canDownload() const {
 void UpdatePage::refreshDownloadAffordance() {
     const bool downloading = m_downloader && m_downloader->isRunning();
     const bool canStart = canDownload();
+    const bool downloaded = m_lastDownload.ok && !m_lastDownload.filePath.isEmpty();
+    const bool rowVisible = canStart || downloading || downloaded;
 
-    m_downloadRow->setVisible(canStart || downloading || m_lastDownload.ok);
-    if (!m_downloadRow->isVisible()) {
+    m_downloadRow->setVisible(rowVisible);
+    // 用刚算出的 rowVisible 判断，不要用 m_downloadRow->isVisible()：
+    // 后者在祖先窗口尚未显示时恒为 false（设置对话框还没弹出来时就会踩到），
+    // 会让按钮状态在这段时间里算错。
+    if (!rowVisible) {
+        m_openFolderButton->setVisible(false);
         return;
     }
 
-    m_downloadButton->setVisible(!downloading && !m_lastDownload.ok);
+    m_downloadButton->setVisible(!downloading && !downloaded);
     m_downloadButton->setEnabled(canStart);
     m_cancelButton->setVisible(downloading);
+    // 下载完成后「下载并校验」让位给「打开所在文件夹」：安装包已在临时目录里，
+    // 用户此时唯一想做的就是找到它。
+    m_openFolderButton->setVisible(downloaded);
 }
 
 // 网盘入口只在「确实有更新版本」且清单里写了 netdisk.url 时露出来。
@@ -523,15 +576,20 @@ void UpdatePage::onDownloadFinished(const DownloadResult& result) {
     m_progressBar->setVisible(false);
     m_progressBar->setRange(0, 100);
     m_progressLabel->setVisible(true);
+    m_cancelButton->setVisible(false);
 
     if (result.ok) {
-        m_progressLabel->setText(QStringLiteral("下载完成，校验通过：%1").arg(result.filePath));
-        m_downloadButton->setVisible(false);
+        // 只显示文件名：完整路径又长又带临时目录名，对用户没有意义，
+        // 想找文件就点「打开所在文件夹」。完整路径留在 ToolTip 里备查。
+        m_progressLabel->setText(
+            QStringLiteral("下载完成，校验通过：%1").arg(QFileInfo(result.filePath).fileName()));
+        m_progressLabel->setToolTip(result.filePath);
     } else {
         m_progressLabel->setText(result.message);
-        m_downloadButton->setVisible(true);
+        m_progressLabel->setToolTip(QString());
     }
-    m_cancelButton->setVisible(false);
+
+    // 按钮区的显示/隐藏统一交给 refreshDownloadAffordance，避免两处各写一遍。
     refreshDownloadAffordance();
 }
 
@@ -571,12 +629,11 @@ void UpdatePage::applyResult(const UpdateCheckResult& result) {
         m_lastCheckedLabel->setText(lastCheckedText());
     }
 
-    if (status == UpdateStatus::UpToDate) {
-        m_notesLabel->setPlainText(result.manifest.notes);
-    } else if (status == UpdateStatus::UpdateAvailable) {
-        m_notesLabel->setPlainText(result.manifest.notes);
-    } else if (!result.manifest.notes.isEmpty()) {
-        m_notesLabel->setPlainText(result.manifest.notes);
+    // 清单里的 notes 是 Markdown（发布时直接复用 Release 正文），必须按 Markdown 渲染：
+    // 用 setPlainText 会把表格、标题、列表的原始记号原样显示出来。
+    // 只有在完全没有 notes、退化到显示提示文字时才用纯文本，因为那些提示不是 Markdown。
+    if (!result.manifest.notes.isEmpty()) {
+        m_notesLabel->setMarkdown(result.manifest.notes);
     } else {
         m_notesLabel->setPlainText(result.message);
     }

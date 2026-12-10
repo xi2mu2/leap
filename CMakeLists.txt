@@ -120,6 +120,8 @@ add_executable(leap WIN32
     MindMapNode.h
     MindMapSummaryItem.cpp
     MindMapSummaryItem.h
+    MindMapRelationshipItem.cpp
+    MindMapRelationshipItem.h
     MindMapNodeGeometry.h
     MindMapSceneRect.h
     MindMapNodeSizeCache.h
@@ -241,6 +243,18 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME mindmap_summary_test COMMAND mindmap_summary_test)
     set_tests_properties(mindmap_summary_test PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+    # 关系连线：锚点几何、序列化往返、删除端点自动清理与撤销恢复、
+    # 折叠隐藏、标签命令撤销重做、重复拦截。复用 leap 的源列表。
+    add_executable(mindmap_relationship_test
+        tests/MindMapRelationshipTest.cpp ${LEAP_CACHE_TEST_SOURCES})
+    target_include_directories(mindmap_relationship_test PRIVATE "${CMAKE_SOURCE_DIR}" "${CMAKE_SOURCE_DIR}/libs" "${LEAP_GENERATED_DIR}")
+    target_link_libraries(mindmap_relationship_test PRIVATE ${LEAP_MAIN_TEST_LINK_LIBS})
+    if(WIN32)
+        target_link_libraries(mindmap_relationship_test PRIVATE dwmapi bcrypt)
+    endif()
+    add_test(NAME mindmap_relationship_test COMMAND mindmap_relationship_test)
+    set_tests_properties(mindmap_relationship_test PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
     add_executable(mindmap_style_test tests/MindMapStyleTest.cpp)
     target_link_libraries(mindmap_style_test PRIVATE Qt6::Core Qt6::Gui)

@@ -76,10 +76,15 @@ private slots:
     void onAddChild();
     // 【新增】为选中的多个节点创建概要
     void onAddSummary();
+    // 【新增】为选中的节点创建关系连线（1 个=连线模式，2 个=直接双向连线）
+    void onAddLink();
+    // 【新增】按节点选中数量刷新连线按钮可用态（0/≥3 禁用，1/2 启用）
+    void updateAddLinkButtonState();
     void onArrange();
     void onSettings();
     // 打开设置并直接停在某一页（插件侧边栏的「管理插件…」用这个）。
-    void openSettingsAtPage(int pageIndex);
+    // 按页 id 而不是下标：插页后下标会漂移，id 不会。
+    void openSettingsAtPage(const QString& pageId);
 protected:
     void closeEvent(QCloseEvent* event) override;
     void dragEnterEvent(QDragEnterEvent* event) override;
@@ -189,6 +194,8 @@ private:
     IconTextButton* m_addSiblingBtn = nullptr;
     IconTextButton* m_addChildBtn = nullptr;
     IconTextButton* m_addSummaryBtn = nullptr;
+    // 【新增】关系连线按钮（0/≥3 个选中节点时禁用）
+    IconTextButton* m_addLinkBtn = nullptr;
     // 【新增】全局快捷键
     QShortcut* m_insertImageShortcut = nullptr;
     QShortcut* m_insertFormulaShortcut = nullptr;

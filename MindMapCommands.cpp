@@ -7,6 +7,7 @@
 #include "MindMapView.h"
 #include "MindMapIO.h"
 #include "MindMapSummaryItem.h"
+#include "MindMapRelationshipItem.h"
 
 static MindMapNode* findSelectedNode(QGraphicsScene* scene) {
     if (!scene) return nullptr;
@@ -16,6 +17,19 @@ static MindMapNode* findSelectedNode(QGraphicsScene* scene) {
         }
     }
     return nullptr;
+}
+
+// 概要是由「同时选中的多个兄弟节点」创建出来的，所以这里收集全部选中节点，
+// 而不是只取第一个——撤销概要时要能把当初的多选状态原样还原。
+static QVector<MindMapNode*> findSelectedNodes(QGraphicsScene* scene) {
+    QVector<MindMapNode*> nodes;
+    if (!scene) return nodes;
+    for (auto* item : scene->items()) {
+        if (auto* node = dynamic_cast<MindMapNode*>(item)) {
+            if (node->isNodeSelected()) nodes.append(node);
+        }
+    }
+    return nodes;
 }
 
 void relayout(MindMapNode* root) {
@@ -48,6 +62,9 @@ void detachSubtree(MindMapNode* node, QGraphicsScene* scene) {
     for (auto* summary : node->summaryNodes()) {
         if (!summary) continue;
         if (summary->summaryItem() && summary->summaryItem()->scene()) {
+            // 摘出场景时立即通知视图：作用框悬停指针要马上作废，
+            // 否则撤销/删除期间的一次 mouseMove 就会去摸这条已离场的图元。
+            MindMapView::notifySummaryItemGoingAway(summary->summaryItem());
             summary->summaryItem()->scene()->removeItem(summary->summaryItem());
         }
         detachSubtree(summary, scene);
@@ -292,6 +309,8 @@ RemoveNodeCommand::RemoveNodeCommand(MindMapNode* node, QGraphicsScene* scene)
 }
 
 RemoveNodeCommand::~RemoveNodeCommand() {
+    // 连线图元先回收：它们只持端点裸指针，端点子树随后就要释放。
+    discardRelationshipPrunes(m_relPrunes);
     if (m_node && !m_node->parentNode() && !m_node->scene()) {
         delete m_node;
     }
@@ -310,6 +329,8 @@ void RemoveNodeCommand::undo() {
             attachSubtree(m_node, m_scene);
             restoreSummaryPrunes(m_prunes);
         }
+        // 端点节点已挂回树上，连线跟着挂回根列表与场景。
+        restoreRelationshipPrunes(m_relPrunes);
     }
     if (m_newSelected) m_newSelected->setNodeSelected(false);
     m_node->setNodeSelected(true);
@@ -319,6 +340,10 @@ void RemoveNodeCommand::undo() {
 
 void RemoveNodeCommand::redo() {
     if (!m_node) return;
+    // 端点落在被删子树内的连线先摘除：此时节点还挂在树上，能找到根，
+    // 且必须赶在 detachSubtree 把端点移出场景之前，否则画面上会残留
+    // 指向已离场节点的悬空曲线。
+    m_relPrunes = pruneRelationshipsTouchingSubtree(m_node);
     if (m_parent) {
         if (m_isSummaryNode) {
             m_parent->removeSummary(m_node);
@@ -1254,11 +1279,16 @@ void ReplaceDocumentCommand::undo() {
 // ===== 概要节点命令 =====
 
 // 把场景里除 except 之外的节点全部取消选中。
-static void selectOnly(MindMapNode* except, QGraphicsScene* scene, MindMapNode* target) {
+// 只留 target 一个节点处于选中态。
+// 这里必须把「除 target 之外的全部节点」都取消选中——创建概要时用户可能同时
+// 选中了多个兄弟节点（那正是 canCreateSummary() 允许的情况），若保留其中任何一个，
+// 建完概要后 selectedNodeCount() 就 > 1，视图 keyPressEvent 会走多选分支把 Space
+// 吞掉，新建的概要节点就按 F2/Space 都进不了编辑。
+static void selectOnly(QGraphicsScene* scene, MindMapNode* target) {
     if (!scene) return;
     for (auto* item : scene->items()) {
         if (auto* node = dynamic_cast<MindMapNode*>(item)) {
-            if (node != target && node != except) node->setNodeSelected(false);
+            if (node != target && node->isNodeSelected()) node->setNodeSelected(false);
         }
     }
     if (target) target->setNodeSelected(true);
@@ -1272,7 +1302,7 @@ AddSummaryCommand::AddSummaryCommand(MindMapNode* parent, int firstIndex, int la
     m_lastIndex = qMax(firstIndex, lastIndex);
     if (!m_parent) return;
 
-    m_prevSelected = findSelectedNode(scene);
+    m_prevSelectedNodes = findSelectedNodes(scene);
 
     // 概要节点不进父节点的 m_children，只挂在 m_summaries 里，
     // 这样布局、导出、导航都不需要额外过滤。
@@ -1283,7 +1313,7 @@ AddSummaryCommand::AddSummaryCommand(MindMapNode* parent, int firstIndex, int la
     m_skipInitialRedo = true;
 
     relayout(m_parent->getRoot());
-    selectOnly(m_prevSelected, m_scene, m_summary);
+    selectOnly(m_scene, m_summary);
     if (m_scene) m_scene->update();
     triggerSceneExpand(m_summary);
     if (m_scene && !m_scene->views().isEmpty()) {
@@ -1293,6 +1323,7 @@ AddSummaryCommand::AddSummaryCommand(MindMapNode* parent, int firstIndex, int la
 }
 
 AddSummaryCommand::~AddSummaryCommand() {
+    discardRelationshipPrunes(m_relPrunes);
     if (m_ownsNode && m_summary && !m_summary->parentNode() && !m_summary->scene()) {
         delete m_summary;
     }
@@ -1300,12 +1331,17 @@ AddSummaryCommand::~AddSummaryCommand() {
 
 void AddSummaryCommand::undo() {
     if (!m_summary || !m_parent) return;
+    // 概要节点即将离场：端点为它的连线先摘除（此时它还挂在树上）。
+    m_relPrunes = pruneRelationshipsTouchingSubtree(m_summary);
     m_parent->removeSummary(m_summary);
     // 括号是挂场景的独立图元，撤销时也要一起摘掉。
     m_summary->detachSummaryItem();
     detachSubtree(m_summary, m_scene);
     m_summary->setNodeSelected(false);
-    if (m_prevSelected) m_prevSelected->setNodeSelected(true);
+    // 还原创建概要前的多选状态（当初被概要的那几个兄弟节点）。
+    for (MindMapNode* prev : m_prevSelectedNodes) {
+        if (prev && MindMapNode::isLive(prev) && prev->scene()) prev->setNodeSelected(true);
+    }
     relayout(m_parent->getRoot());
     m_ownsNode = true;
     triggerSceneExpand(m_parent);
@@ -1321,7 +1357,9 @@ void AddSummaryCommand::redo() {
     }
     m_parent->addSummary(m_summary, m_firstIndex, m_lastIndex);
     attachSubtree(m_summary, m_scene);
-    selectOnly(m_prevSelected, m_scene, m_summary);
+    // 概要节点已挂回，undo 里摘除的连线跟着挂回。
+    restoreRelationshipPrunes(m_relPrunes);
+    selectOnly(m_scene, m_summary);
     relayout(m_parent->getRoot());
     m_ownsNode = false;
     triggerSceneExpand(m_summary);
@@ -1372,6 +1410,7 @@ RemoveSummaryCommand::RemoveSummaryCommand(MindMapNode* summary, QGraphicsScene*
 }
 
 RemoveSummaryCommand::~RemoveSummaryCommand() {
+    discardRelationshipPrunes(m_relPrunes);
     if (m_ownsNode && m_summary && !m_summary->parentNode() && !m_summary->scene()) {
         delete m_summary;
     }
@@ -1381,7 +1420,9 @@ void RemoveSummaryCommand::undo() {
     if (!m_summary || !m_parent) return;
     m_parent->addSummary(m_summary, m_firstIndex, m_lastIndex);
     attachSubtree(m_summary, m_scene);
-    selectOnly(nullptr, m_scene, m_summary);
+    // 概要节点已挂回，redo 里摘除的连线跟着挂回。
+    restoreRelationshipPrunes(m_relPrunes);
+    selectOnly(m_scene, m_summary);
     relayout(m_parent->getRoot());
     m_ownsNode = false;
     triggerSceneExpand(m_summary);
@@ -1389,6 +1430,8 @@ void RemoveSummaryCommand::undo() {
 
 void RemoveSummaryCommand::redo() {
     if (!m_summary || !m_parent) return;
+    // 概要节点即将离场：端点为它的连线先摘除（此时它还挂在树上）。
+    m_relPrunes = pruneRelationshipsTouchingSubtree(m_summary);
     m_summary->setNodeSelected(false);
     m_parent->removeSummary(m_summary);
     // 括号/横线是挂场景的独立图元，节点留在命令里不析构，必须在这里显式摘掉，
@@ -1463,4 +1506,307 @@ void restoreSummaryPrunes(QVector<SummaryPrune>& prunes) {
         prune.parent->addSummary(prune.summary, prune.firstIndex, prune.lastIndex);
         attachSubtree(prune.summary, scene);
     }
+}
+
+// ===== 关系连线命令 =====
+
+AddRelationshipCommand::AddRelationshipCommand(MindMapNode* from, MindMapNode* to,
+                                               bool arrowAtFrom, bool arrowAtTo,
+                                               QGraphicsScene* scene)
+    : m_scene(scene) {
+    setText(QStringLiteral("添加连线"));
+    if (!from || !to) return;
+    // 构造时就地建好图元并挂到根上；push() 紧接着的 redo 跳过。
+    m_item = new MindMapRelationshipItem(from, to);
+    m_item->setArrowAtFrom(arrowAtFrom);
+    m_item->setArrowAtTo(arrowAtTo);
+    // 新建连线默认样式（钉 from 端 + 对称浅弧）：样式状态存在图元上，
+    // undo 删除后 redo 只是重新挂回根，重建即原样，无需在 redo 里重放。
+    m_item->applyDefaultStyle();
+    from->getRoot()->addRelationship(m_item);
+    m_skipInitialRedo = true;
+    m_ownsItem = false;
+}
+
+AddRelationshipCommand::~AddRelationshipCommand() {
+    // 撤销后本命令持有图元；重做态下图元归文档所有。
+    if (m_ownsItem && MindMapRelationshipItem::isLive(m_item)) {
+        delete m_item;
+    }
+}
+
+void AddRelationshipCommand::undo() {
+    if (!MindMapRelationshipItem::isLive(m_item)) return;
+    MindMapNode* from = m_item->fromNode();
+    if (MindMapNode::isLive(from)) {
+        if (MindMapNode* root = from->getRoot()) root->removeRelationship(m_item);
+    }
+    m_ownsItem = true;
+}
+
+void AddRelationshipCommand::redo() {
+    if (m_skipInitialRedo) {
+        m_skipInitialRedo = false;
+        return;
+    }
+    if (!MindMapRelationshipItem::isLive(m_item)) return;
+    MindMapNode* from = m_item->fromNode();
+    if (MindMapNode::isLive(from)) {
+        if (MindMapNode* root = from->getRoot()) {
+            root->addRelationship(m_item);
+            m_ownsItem = false;
+        }
+    }
+}
+
+RemoveRelationshipCommand::RemoveRelationshipCommand(MindMapRelationshipItem* item,
+                                                     QGraphicsScene* scene)
+    : m_item(item), m_scene(scene) {
+    setText(QStringLiteral("删除连线"));
+}
+
+RemoveRelationshipCommand::~RemoveRelationshipCommand() {
+    if (m_ownsItem && MindMapRelationshipItem::isLive(m_item)) {
+        delete m_item;
+    }
+}
+
+void RemoveRelationshipCommand::undo() {
+    if (!MindMapRelationshipItem::isLive(m_item)) return;
+    MindMapNode* from = m_item->fromNode();
+    if (MindMapNode::isLive(from)) {
+        if (MindMapNode* root = from->getRoot()) {
+            root->addRelationship(m_item);
+            m_ownsItem = false;
+        }
+    }
+}
+
+void RemoveRelationshipCommand::redo() {
+    if (!MindMapRelationshipItem::isLive(m_item)) return;
+    MindMapNode* from = m_item->fromNode();
+    if (MindMapNode::isLive(from)) {
+        if (MindMapNode* root = from->getRoot()) root->removeRelationship(m_item);
+    }
+    m_ownsItem = true;
+}
+
+EditRelationshipLabelCommand::EditRelationshipLabelCommand(MindMapRelationshipItem* item,
+                                                           const QString& oldLabel,
+                                                           const QString& newLabel)
+    : m_item(item), m_oldLabel(oldLabel), m_newLabel(newLabel) {
+    setText(newLabel.isEmpty() ? QStringLiteral("删除连线标签") : QStringLiteral("编辑连线标签"));
+}
+
+void EditRelationshipLabelCommand::undo() {
+    if (MindMapRelationshipItem::isLive(m_item)) m_item->setLabel(m_oldLabel);
+}
+
+void EditRelationshipLabelCommand::redo() {
+    if (m_skipInitialRedo) {
+        m_skipInitialRedo = false;
+        return;
+    }
+    if (MindMapRelationshipItem::isLive(m_item)) m_item->setLabel(m_newLabel);
+}
+
+MoveRelationshipLabelCommand::MoveRelationshipLabelCommand(MindMapRelationshipItem* item,
+                                                            qreal oldT, qreal newT)
+    : m_item(item), m_oldT(oldT), m_newT(newT) {
+    setText(QStringLiteral("移动连线标签"));
+}
+
+void MoveRelationshipLabelCommand::undo() {
+    if (MindMapRelationshipItem::isLive(m_item)) m_item->setLabelT(m_oldT);
+}
+
+void MoveRelationshipLabelCommand::redo() {
+    if (m_skipInitialRedo) {
+        m_skipInitialRedo = false;
+        return;
+    }
+    if (MindMapRelationshipItem::isLive(m_item)) m_item->setLabelT(m_newT);
+}
+
+ChangeRelationshipArrowsCommand::ChangeRelationshipArrowsCommand(
+        MindMapRelationshipItem* item, bool oldFrom, bool oldTo, bool newFrom, bool newTo)
+    : m_item(item), m_oldFrom(oldFrom), m_oldTo(oldTo), m_newFrom(newFrom), m_newTo(newTo) {
+    setText(QStringLiteral("修改连线箭头"));
+}
+
+void ChangeRelationshipArrowsCommand::undo() {
+    if (MindMapRelationshipItem::isLive(m_item)) {
+        m_item->setArrowAtFrom(m_oldFrom);
+        m_item->setArrowAtTo(m_oldTo);
+    }
+}
+
+void ChangeRelationshipArrowsCommand::redo() {
+    if (m_skipInitialRedo) {
+        m_skipInitialRedo = false;
+        return;
+    }
+    if (MindMapRelationshipItem::isLive(m_item)) {
+        m_item->setArrowAtFrom(m_newFrom);
+        m_item->setArrowAtTo(m_newTo);
+    }
+}
+
+MoveRelationshipBendCommand::MoveRelationshipBendCommand(
+        MindMapRelationshipItem* item, int bendIndex, bool wasAuto, bool wasDefaultArc,
+        const QPointF& oldPos, const QPointF& newPos)
+    : m_item(item), m_bendIndex(bendIndex), m_wasAuto(wasAuto),
+      m_wasDefaultArc(wasDefaultArc), m_oldPos(oldPos), m_newPos(newPos) {
+    setText(QStringLiteral("调整连线弯度"));
+}
+
+void MoveRelationshipBendCommand::undo() {
+    if (!MindMapRelationshipItem::isLive(m_item)) return;
+    if (m_wasAuto) {
+        // 拖前是自动模式：整条回自动（另一手柄的中间状态一并丢弃）。
+        m_item->setBendsAutomatic();
+    } else if (m_wasDefaultArc) {
+        // 拖前是默认弧：回默认弧（两柄按当前几何重导出——弧形
+        // 本来就随节点移动自适应，这是「回到弧形」的本意）。
+        m_item->resetBends();
+    } else {
+        m_item->setBendManual(m_bendIndex, m_oldPos);
+    }
+}
+
+void MoveRelationshipBendCommand::redo() {
+    if (m_skipInitialRedo) {
+        m_skipInitialRedo = false;
+        return;
+    }
+    if (MindMapRelationshipItem::isLive(m_item)) m_item->setBendManual(m_bendIndex, m_newPos);
+}
+
+ResetRelationshipBendsCommand::ResetRelationshipBendsCommand(
+        MindMapRelationshipItem* item, bool wasAuto, const QPointF& oldH1, const QPointF& oldH2)
+    : m_item(item), m_wasAuto(wasAuto), m_oldH1(oldH1), m_oldH2(oldH2) {
+    setText(QStringLiteral("重置连线弯度"));
+}
+
+void ResetRelationshipBendsCommand::undo() {
+    if (!MindMapRelationshipItem::isLive(m_item)) return;
+    if (m_wasAuto) {
+        // 重置前是自动模式：undo 回自动（一期浅 S）。
+        m_item->setBendsAutomatic();
+        return;
+    }
+    m_item->setBendManual(0, m_oldH1);
+    m_item->setBendManual(1, m_oldH2);
+}
+
+void ResetRelationshipBendsCommand::redo() {
+    if (m_skipInitialRedo) {
+        m_skipInitialRedo = false;
+        return;
+    }
+    if (MindMapRelationshipItem::isLive(m_item)) m_item->resetBends();
+}
+
+namespace {
+// 应用一端的 (节点, 自动/固定, 角度) 状态（命令 undo/redo 共用）。
+void applyEndpointState(MindMapRelationshipItem* item, bool fromEnd,
+                        MindMapNode* node, bool pinned, qreal angle) {
+    if (!MindMapRelationshipItem::isLive(item) || !MindMapNode::isLive(node)) return;
+    if (fromEnd) {
+        item->setFromNode(node);
+        item->setFromPinned(pinned, angle);
+    } else {
+        item->setToNode(node);
+        item->setToPinned(pinned, angle);
+    }
+}
+} // namespace
+
+SetRelationshipEndpointCommand::SetRelationshipEndpointCommand(
+        MindMapRelationshipItem* item, bool fromEnd,
+        MindMapNode* oldNode, bool oldPinned, qreal oldAngle,
+        MindMapNode* newNode, bool newPinned, qreal newAngle)
+    : m_item(item), m_fromEnd(fromEnd),
+      m_oldNode(oldNode), m_oldPinned(oldPinned), m_oldAngle(oldAngle),
+      m_newNode(newNode), m_newPinned(newPinned), m_newAngle(newAngle) {
+    setText(QStringLiteral("移动连线端点"));
+}
+
+void SetRelationshipEndpointCommand::undo() {
+    applyEndpointState(m_item, m_fromEnd, m_oldNode, m_oldPinned, m_oldAngle);
+}
+
+void SetRelationshipEndpointCommand::redo() {
+    if (m_skipInitialRedo) {
+        m_skipInitialRedo = false;
+        return;
+    }
+    applyEndpointState(m_item, m_fromEnd, m_newNode, m_newPinned, m_newAngle);
+}
+
+ResetRelationshipEndpointsCommand::ResetRelationshipEndpointsCommand(
+        MindMapRelationshipItem* item,
+        bool oldFromPinned, qreal oldFromAngle,
+        bool oldToPinned, qreal oldToAngle)
+    : m_item(item), m_oldFromPinned(oldFromPinned), m_oldFromAngle(oldFromAngle),
+      m_oldToPinned(oldToPinned), m_oldToAngle(oldToAngle) {
+    setText(QStringLiteral("重置连线端点位置"));
+}
+
+void ResetRelationshipEndpointsCommand::undo() {
+    if (!MindMapRelationshipItem::isLive(m_item)) return;
+    m_item->setFromPinned(m_oldFromPinned, m_oldFromAngle);
+    m_item->setToPinned(m_oldToPinned, m_oldToAngle);
+}
+
+void ResetRelationshipEndpointsCommand::redo() {
+    if (m_skipInitialRedo) {
+        m_skipInitialRedo = false;
+        return;
+    }
+    if (MindMapRelationshipItem::isLive(m_item)) m_item->resetEndpointPins();
+}
+
+// ===== 关系连线自动清理 =====
+
+// 端点落在 subtreeRoot 自身或其子孙内的连线：从根列表摘除并移出场景。
+// 必须在删节点【前】调用（此时 subtreeRoot 还挂在树上，能沿父链找到根）。
+QVector<MindMapRelationshipItem*> pruneRelationshipsTouchingSubtree(MindMapNode* subtreeRoot) {
+    QVector<MindMapRelationshipItem*> pruned;
+    if (!subtreeRoot) return pruned;
+    MindMapNode* root = subtreeRoot->getRoot();
+    if (!root || root == subtreeRoot) return pruned;
+    pruned = root->takeRelationshipsTouchingSubtree(subtreeRoot);
+    for (auto* rel : pruned) {
+        if (!rel) continue;
+        // 连线仍是存活对象（由命令暂存，undo 时挂回），但它已离开场景。
+        // 视图此时若还持有它（选中/标签拖动/弯度拖动/端点拖动），必须立刻失联，
+        // 否则这期间的鼠标事件会操作一条不在场景里的图元。
+        MindMapView::notifyRelationshipItemGoingAway(rel);
+        if (rel->scene()) rel->scene()->removeItem(rel);
+    }
+    return pruned;
+}
+
+// 撤销删节点之后调用：端点已挂回树上，连线挂回根列表与场景。
+void restoreRelationshipPrunes(QVector<MindMapRelationshipItem*>& prunes) {
+    for (auto* rel : prunes) {
+        if (!MindMapRelationshipItem::isLive(rel)) continue;
+        MindMapNode* anchor = rel->fromNode() ? rel->fromNode() : rel->toNode();
+        if (!anchor || !MindMapNode::isLive(anchor)) continue;
+        MindMapNode* root = anchor->getRoot();
+        if (!root) continue;
+        root->addRelationship(rel);
+    }
+}
+
+// 命令析构时调用：仍处于摘除状态（不在任何场景里）的连线释放；
+// 已被 undo 挂回文档的跳过（此时归根节点所有）。
+void discardRelationshipPrunes(QVector<MindMapRelationshipItem*>& prunes) {
+    for (auto* rel : prunes) {
+        if (!MindMapRelationshipItem::isLive(rel)) continue;
+        if (rel->scene()) continue;
+        delete rel;
+    }
+    prunes.clear();
 }
