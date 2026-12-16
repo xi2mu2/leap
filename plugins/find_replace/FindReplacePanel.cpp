@@ -88,7 +88,7 @@ FindReplacePanel::FindReplacePanel(QWidget* parent)
         if (row >= 0) emit matchActivated(row);
     });
 
-    updateCount(-1, 0);
+    m_count->setText(QStringLiteral("0 / 0"));
 }
 
 QString FindReplacePanel::query() const {
@@ -117,29 +117,31 @@ void FindReplacePanel::setOptions(const FindOptions& options) {
 }
 
 void FindReplacePanel::setMatches(const QVector<FindMatch>& matches, int currentIndex) {
+    static constexpr int kMaxDisplayedRows = 500;
+    const int displayed = qMin(matches.size(), kMaxDisplayedRows);
     {
         const QSignalBlocker blocker(m_results);
         m_results->clear();
-        for (int i = 0; i < matches.size(); ++i) {
+        for (int i = 0; i < displayed; ++i) {
             const FindMatch& match = matches.at(i);
             const QString text = match.preview.isEmpty() ? QStringLiteral("（空文本）")
                                                          : match.preview;
             auto* item = new QListWidgetItem(text, m_results);
             item->setToolTip(match.nodeId);
         }
-        if (currentIndex >= 0 && currentIndex < matches.size()) {
+        if (currentIndex >= 0 && currentIndex < displayed) {
             m_results->setCurrentRow(currentIndex);
         }
     }
-    updateCount(matches.isEmpty() ? -1 : currentIndex, matches.size());
-}
-
-void FindReplacePanel::updateCount(int shownIndex, int total) {
-    if (!m_count) return;
-    if (total <= 0 || shownIndex < 0) {
+    const int total = matches.size();
+    if (total <= 0 || currentIndex < 0) {
         m_count->setText(QStringLiteral("0 / %1").arg(total));
     } else {
-        m_count->setText(QStringLiteral("%1 / %2").arg(shownIndex + 1).arg(total));
+        m_count->setText(QStringLiteral("%1 / %2").arg(currentIndex + 1).arg(total));
+    }
+    if (total > kMaxDisplayedRows) {
+        m_status->setText(QStringLiteral("仅显示前 %1 条，共 %2 条")
+                              .arg(displayed).arg(total));
     }
 }
 

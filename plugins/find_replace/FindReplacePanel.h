@@ -39,7 +39,6 @@ protected:
     void closeEvent(QCloseEvent* event) override;
 
 private:
-    void updateCount(int shownIndex, int total);
     void refreshStatusColor();
 
     QLineEdit* m_query = nullptr;
