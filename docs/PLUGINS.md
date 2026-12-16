@@ -479,6 +479,8 @@ cmake --build <build目录> --target leap_markdown_import_plugin
 > `examples/minimap_scale/` 演示 API 3 的 `LeapViewControl`（改小地图大小并持久化）；
 > `examples/markdown_import/` 演示 API 4 的 `LeapDocumentWriter`（把 Markdown 一次性转成整份导图）。
 
+`plugins/find_replace/` 是一个完整的参考插件：同时使用 API 5 的 `LeapDocumentWriter`、`LeapNavigator` 和 `LeapEventSink`，演示整份文档的富文本替换、结果定位和文档变化后的刷新。它也是随 leap 发布的内置查找/替换插件，使用说明见 `plugins/find_replace/README.md`。
+
 ---
 
 ## 7. 安全与许可

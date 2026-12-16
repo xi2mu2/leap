@@ -83,7 +83,7 @@ cmake -S "%PROJECT_DIR%" -B "%BUILD_DIR%" -G "MinGW Makefiles" -DCMAKE_BUILD_TYP
 if errorlevel 1 exit /b 1
 
 echo [2/7] Build executables...
-cmake --build "%BUILD_DIR%" --target leap leap_formula_renderer -j %NUMBER_OF_PROCESSORS%
+cmake --build "%BUILD_DIR%" --target leap leap_formula_renderer leap_find_replace_plugin -j %NUMBER_OF_PROCESSORS%
 if errorlevel 1 exit /b 1
 
 echo [3/7] Prepare package directory...
@@ -103,6 +103,12 @@ if exist "%PROJECT_DIR%\docs\PLUGINS.md" (
     copy /y "%PROJECT_DIR%\docs\PLUGINS.md" "%PACKAGE_DIR%\plugins\README.md" >nul
 )
 echo 把插件文件夹（内含 dll）拷到此处，重启 leap 后生效。> "%PACKAGE_DIR%\plugins\安装说明.txt"
+
+if exist "%BUILD_DIR%\plugins\find_replace\leap_find_replace_plugin.dll" (
+    mkdir "%PACKAGE_DIR%\plugins\find_replace"
+    copy /y "%BUILD_DIR%\plugins\find_replace\leap_find_replace_plugin.dll" "%PACKAGE_DIR%\plugins\find_replace\" >nul
+    if exist "%PROJECT_DIR%\plugins\find_replace\README.md" copy /y "%PROJECT_DIR%\plugins\find_replace\README.md" "%PACKAGE_DIR%\plugins\find_replace\" >nul
+)
 
 echo [4/7] Deploy Qt runtime...
 "%QT_DIR%\bin\windeployqt.exe" --no-translations --qtpaths "%QT_DIR%\bin\qtpaths.exe" "%PACKAGE_DIR%\leap.exe"
