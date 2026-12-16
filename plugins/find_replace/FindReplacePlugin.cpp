@@ -11,14 +11,19 @@
 #include <QTimer>
 #include <QVector>
 
-class FindReplacePlugin : public QObject, public LeapPlugin {
+class FindReplacePlugin : public QObject, public LeapPlugin, public LeapEventSink {
     Q_OBJECT
     Q_PLUGIN_METADATA(IID LEAP_PLUGIN_IID FILE "plugin.json")
-    Q_INTERFACES(LeapPlugin)
+    Q_INTERFACES(LeapPlugin LeapEventSink)
 
 public:
     bool activate(LeapHost* host, QString* errorMessage) override;
     void deactivate() override;
+
+    void onDocumentChanged() override;
+    void onSelectionChanged(bool hasSelection) override;
+    void onThemeChanged(bool dark) override;
+    void onDocumentLoaded(const QString& filePath) override;
 
 private:
     void showPanel();
@@ -34,6 +39,7 @@ private:
     LeapNavigator* m_navigator = nullptr;
     QPointer<FindReplacePanel> m_panel;
     QVector<FindMatch> m_matches;
+    QTimer m_refreshTimer;
     int m_currentIndex = -1;
 };
 
@@ -58,6 +64,12 @@ bool FindReplacePlugin::activate(LeapHost* host, QString* errorMessage) {
     }
     m_host = host;
 
+    m_refreshTimer.setSingleShot(true);
+    m_refreshTimer.setInterval(150);
+    connect(&m_refreshTimer, &QTimer::timeout, this, [this]() {
+        if (m_panel) refreshMatches(m_currentIndex);
+    });
+
     LeapToolbarButtonSpec spec;
     spec.text = QStringLiteral("查找");
     spec.tooltip = QStringLiteral("在整份导图中查找和替换文本");
@@ -72,6 +84,7 @@ bool FindReplacePlugin::activate(LeapHost* host, QString* errorMessage) {
 }
 
 void FindReplacePlugin::deactivate() {
+    m_refreshTimer.stop();
     if (m_panel) m_panel->close();
     m_host = nullptr;
     m_writer = nullptr;
@@ -92,8 +105,30 @@ void FindReplacePlugin::showPanel() {
     auto* panel = new FindReplacePanel(QApplication::activeWindow());
     panel->setAttribute(Qt::WA_DeleteOnClose);
     panel->applyHostColors(m_host);
-    connect(panel, &FindReplacePanel::searchChanged, this, [this]() {
+
+    FindOptions options;
+    options.caseSensitive = m_host->pluginSetting(QStringLiteral("caseSensitive"), false).toBool();
+    options.wholeWord = m_host->pluginSetting(QStringLiteral("wholeWord"), false).toBool();
+    options.useRegex = m_host->pluginSetting(QStringLiteral("useRegex"), false).toBool();
+    panel->setOptions(options);
+
+    const int width = m_host->pluginSetting(QStringLiteral("windowWidth"), 520).toInt();
+    const int height = m_host->pluginSetting(QStringLiteral("windowHeight"), 460).toInt();
+    if (width > 0 && height > 0) panel->resize(width, height);
+
+    connect(panel, &FindReplacePanel::searchChanged, this, [this, panel]() {
+        if (m_host) {
+            const FindOptions current = panel->options();
+            m_host->setPluginSetting(QStringLiteral("caseSensitive"), current.caseSensitive);
+            m_host->setPluginSetting(QStringLiteral("wholeWord"), current.wholeWord);
+            m_host->setPluginSetting(QStringLiteral("useRegex"), current.useRegex);
+        }
         refreshMatches(0);
+    });
+    connect(panel, &FindReplacePanel::closed, this, [this](const QSize& size) {
+        if (!m_host || size.width() <= 0 || size.height() <= 0) return;
+        m_host->setPluginSetting(QStringLiteral("windowWidth"), size.width());
+        m_host->setPluginSetting(QStringLiteral("windowHeight"), size.height());
     });
     connect(panel, &FindReplacePanel::previousRequested, this,
             &FindReplacePlugin::previousMatch);
@@ -218,6 +253,24 @@ void FindReplacePlugin::replaceAll() {
         refreshMatches(0);
         if (m_currentIndex >= 0) selectMatch(0);
     });
+}
+
+void FindReplacePlugin::onDocumentChanged() {
+    if (m_panel) m_refreshTimer.start();
+}
+
+void FindReplacePlugin::onSelectionChanged(bool) {}
+
+void FindReplacePlugin::onThemeChanged(bool) {
+    if (m_panel && m_host) m_panel->applyHostColors(m_host);
+}
+
+void FindReplacePlugin::onDocumentLoaded(const QString&) {
+    if (!m_panel) return;
+    m_matches.clear();
+    m_currentIndex = -1;
+    m_panel->setMatches(m_matches, m_currentIndex);
+    m_refreshTimer.start();
 }
 
 #include "FindReplacePlugin.moc"
