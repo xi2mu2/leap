@@ -17,6 +17,7 @@ struct FindMatch {
     int length = 0;
     QString preview;
     QString matchedText;
+    QString nodePath;
 };
 
 class FindReplaceEngine {

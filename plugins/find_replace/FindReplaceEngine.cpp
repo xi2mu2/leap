@@ -33,9 +33,30 @@ bool hasWordBoundary(const QString& text, int start, int end) {
     return true;
 }
 
+QString nodePathSegment(const QJsonObject& node) {
+    QString text = node.value(QStringLiteral("text")).toString();
+    if (text.trimmed().isEmpty()) {
+        QStringList parts;
+        const QJsonArray blocks = node.value(QStringLiteral("blocks")).toArray();
+        for (int i = 0; i < blocks.size(); ++i) {
+            const QJsonObject block = blocks.at(i).toObject();
+            if (block.value(QStringLiteral("type")).toString() != QStringLiteral("text")) {
+                continue;
+            }
+            const QString part = blockPlainText(block).simplified();
+            if (!part.isEmpty()) parts.append(part);
+        }
+        text = parts.join(QLatin1Char(' '));
+    }
+    text = text.simplified();
+    if (text.isEmpty()) return QStringLiteral("（空节点）");
+    if (text.size() > 24) return text.left(23) + QStringLiteral("…");
+    return text;
+}
+
 void appendBlockMatches(const QJsonObject& block, const QString& nodeId, int blockIndex,
-                        const QRegularExpression& pattern, bool wholeWord,
-                        QVector<FindMatch>* out) {
+                        const QString& nodePath, const QRegularExpression& pattern,
+                        bool wholeWord, QVector<FindMatch>* out) {
     if (block.value(QStringLiteral("type")).toString() != QStringLiteral("text")) return;
     const QString plain = blockPlainText(block);
     if (!pattern.isValid()) return;
@@ -55,30 +76,33 @@ void appendBlockMatches(const QJsonObject& block, const QString& nodeId, int blo
         result.length = end - start;
         result.preview = plain;
         result.matchedText = plain.mid(start, end - start);
+        result.nodePath = nodePath;
         out->append(result);
     }
 }
 
-void collectMatches(const QJsonObject& node, const QString& nodeId,
+void collectMatches(const QJsonObject& node, const QString& nodeId, QStringList path,
                     const QRegularExpression& pattern, bool wholeWord,
                     QVector<FindMatch>* out) {
+    path.append(nodePathSegment(node));
+    const QString nodePath = path.join(QStringLiteral(" › "));
     const QJsonArray blocks = node.value(QStringLiteral("blocks")).toArray();
     for (int i = 0; i < blocks.size(); ++i) {
-        appendBlockMatches(blocks.at(i).toObject(), nodeId, i, pattern, wholeWord, out);
+        appendBlockMatches(blocks.at(i).toObject(), nodeId, i, nodePath, pattern, wholeWord, out);
     }
 
     const QJsonArray children = node.value(QStringLiteral("children")).toArray();
     for (int i = 0; i < children.size(); ++i) {
         collectMatches(children.at(i).toObject(),
                        nodeId + QLatin1Char('.') + QString::number(i + 1),
-                       pattern, wholeWord, out);
+                       path, pattern, wholeWord, out);
     }
 
     const QJsonArray summaries = node.value(QStringLiteral("summaries")).toArray();
     for (int i = 0; i < summaries.size(); ++i) {
         collectMatches(summaries.at(i).toObject(),
                        nodeId + QStringLiteral(".s") + QString::number(i + 1),
-                       pattern, wholeWord, out);
+                       path, pattern, wholeWord, out);
     }
 }
 
@@ -187,7 +211,7 @@ QVector<FindMatch> FindReplaceEngine::findMatches(const QJsonObject& doc, const 
         options.useRegex ? query : QRegularExpression::escape(query);
     const QRegularExpression pattern(patternText, flags);
 
-    collectMatches(doc, QStringLiteral("1"), pattern, options.wholeWord, &matches);
+    collectMatches(doc, QStringLiteral("1"), QStringList(), pattern, options.wholeWord, &matches);
     return matches;
 }
 

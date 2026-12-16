@@ -8,6 +8,7 @@
 #include <QString>
 #include <QTextCursor>
 #include <QTextDocument>
+#include <QStringList>
 
 #define CHECK(condition) do { \
     if (!(condition)) { \
@@ -293,6 +294,60 @@ int replaceOneRejectsStaleOrNonTextMatches() {
     return 0;
 }
 
+int nodePathPopulatedAndNormalized() {
+    QJsonObject child = makeNode(
+        QStringLiteral("1.1"), QJsonArray{textBlock(QStringLiteral("子节点一"))});
+    QJsonObject multiline = makeNode(
+        QStringLiteral("1.2"), QJsonArray{textBlock(QStringLiteral("  第一行\n第二行  "))});
+    QJsonObject longNode = makeNode(
+        QStringLiteral("1.3"),
+        QJsonArray{textBlock(QStringLiteral(
+            "这是一个超过二十四个字符的非常非常非常非常非常非常长的节点文字"))});
+    QJsonObject summary = makeNode(
+        QStringLiteral("1.s1"), QJsonArray{textBlock(QStringLiteral("概要匹配"))});
+    QJsonObject root = makeNode(
+        QStringLiteral("1"), QJsonArray{textBlock(QStringLiteral("根节点"))},
+        QJsonArray{child, multiline, longNode}, QJsonArray{summary});
+
+    QVector<FindMatch> matches =
+        FindReplaceEngine::findMatches(root, QStringLiteral("根节点"), FindOptions{});
+    CHECK(matches.size() == 1);
+    CHECK(matches.at(0).nodePath == QStringLiteral("根节点"));
+
+    matches = FindReplaceEngine::findMatches(root, QStringLiteral("子节点一"), FindOptions{});
+    CHECK(matches.size() == 1);
+    CHECK(matches.at(0).nodePath == QStringLiteral("根节点 › 子节点一"));
+
+    matches = FindReplaceEngine::findMatches(root, QStringLiteral("第二行"), FindOptions{});
+    CHECK(matches.size() == 1);
+    CHECK(matches.at(0).nodePath == QStringLiteral("根节点 › 第一行 第二行"));
+
+    matches = FindReplaceEngine::findMatches(root, QStringLiteral("概要匹配"), FindOptions{});
+    CHECK(matches.size() == 1);
+    CHECK(matches.at(0).nodePath == QStringLiteral("根节点 › 概要匹配"));
+
+    matches = FindReplaceEngine::findMatches(root, QStringLiteral("非常"), FindOptions{});
+    CHECK(!matches.isEmpty());
+    const QStringList parts = matches.at(0).nodePath.split(QStringLiteral(" › "));
+    CHECK(parts.size() == 2);
+    CHECK(parts.at(1).size() == 24);
+    CHECK(parts.at(1).endsWith(QStringLiteral("…")));
+
+    QJsonObject leaf = makeNode(
+        QStringLiteral("1.1.1"), QJsonArray{textBlock(QStringLiteral("叶子匹配"))});
+    QJsonObject emptyParent = makeNode(
+        QStringLiteral("1.1"), QJsonArray{}, QJsonArray{leaf});
+    QJsonObject rootWithEmpty = makeNode(
+        QStringLiteral("1"), QJsonArray{textBlock(QStringLiteral("根节点"))},
+        QJsonArray{emptyParent});
+    matches = FindReplaceEngine::findMatches(rootWithEmpty, QStringLiteral("叶子匹配"),
+                                             FindOptions{});
+    CHECK(matches.size() == 1);
+    CHECK(matches.at(0).nodePath
+          == QStringLiteral("根节点 › （空节点） › 叶子匹配"));
+    return 0;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -304,6 +359,7 @@ int main(int argc, char** argv) {
     if (replaceOneTakesFormatFromFirstMatchedChar() != 0) return 1;
     if (replaceAllUsesLiteralAndKeepsOtherBlocks() != 0) return 1;
     if (replaceOneRejectsStaleOrNonTextMatches() != 0) return 1;
+    if (nodePathPopulatedAndNormalized() != 0) return 1;
     qInfo() << "FindReplaceEngineTest passed";
     return 0;
 }
