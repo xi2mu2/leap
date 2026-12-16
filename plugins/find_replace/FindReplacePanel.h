@@ -4,14 +4,13 @@
 
 #include <QColor>
 #include <QDialog>
-#include <QSet>
 #include <QVector>
 
 class QCheckBox;
 class QLabel;
 class QLineEdit;
+class QListWidget;
 class QPushButton;
-class QTreeWidget;
 class LeapHost;
 
 class FindReplacePanel : public QDialog {
@@ -50,15 +49,13 @@ private:
     QCheckBox* m_caseSensitive = nullptr;
     QCheckBox* m_wholeWord = nullptr;
     QCheckBox* m_useRegex = nullptr;
-    QTreeWidget* m_results = nullptr;
+    QListWidget* m_results = nullptr;
     QLabel* m_count = nullptr;
     QLabel* m_status = nullptr;
     QPushButton* m_prev = nullptr;
     QPushButton* m_next = nullptr;
     QVector<FindMatch> m_lastMatches;
     int m_lastIndex = -1;
-    QSet<QString> m_collapsedNodeIds;
-    bool m_rebuilding = false;
     QString m_truncationNotice;
     bool m_statusIsError = false;
     QColor m_textColor;
