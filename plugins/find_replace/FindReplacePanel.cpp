@@ -5,13 +5,25 @@
 #include <QCloseEvent>
 #include <QColor>
 #include <QFont>
+#include <QHash>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
-#include <QListWidget>
+#include <QRegularExpression>
+#include <QStringList>
+#include <QTreeWidget>
+#include <QTreeWidgetItem>
 #include <QPushButton>
 #include <QSignalBlocker>
 #include <QVBoxLayout>
+
+namespace {
+
+constexpr int kMatchIndexRole = Qt::UserRole;
+constexpr int kNodeIdRole = Qt::UserRole + 1;
+constexpr int kSnippetContext = 20;
+
+}
 
 FindReplacePanel::FindReplacePanel(QWidget* parent)
     : QDialog(parent) {
@@ -59,7 +71,9 @@ FindReplacePanel::FindReplacePanel(QWidget* parent)
     replaceRow->addWidget(replaceAllButton);
     layout->addLayout(replaceRow);
 
-    m_results = new QListWidget(this);
+    m_results = new QTreeWidget(this);
+    m_results->setHeaderHidden(true);
+    m_results->setRootIsDecorated(true);
     m_results->setSelectionMode(QAbstractItemView::SingleSelection);
     layout->addWidget(m_results, 1);
 
@@ -83,9 +97,20 @@ FindReplacePanel::FindReplacePanel(QWidget* parent)
     connect(m_next, &QPushButton::clicked, this, &FindReplacePanel::nextRequested);
     connect(replaceButton, &QPushButton::clicked, this, &FindReplacePanel::replaceRequested);
     connect(replaceAllButton, &QPushButton::clicked, this, &FindReplacePanel::replaceAllRequested);
-    connect(m_results, &QListWidget::itemClicked, this, [this](QListWidgetItem* item) {
-        const int row = m_results->row(item);
-        if (row >= 0) emit matchActivated(row);
+    connect(m_results, &QTreeWidget::itemClicked, this, [this](QTreeWidgetItem* item, int) {
+        if (!item) return;
+        const QVariant index = item->data(0, kMatchIndexRole);
+        if (index.isValid()) emit matchActivated(index.toInt());
+    });
+    connect(m_results, &QTreeWidget::itemExpanded, this, [this](QTreeWidgetItem* item) {
+        if (!item || m_rebuilding) return;
+        const QVariant nodeId = item->data(0, kNodeIdRole);
+        if (nodeId.isValid()) m_collapsedNodeIds.remove(nodeId.toString());
+    });
+    connect(m_results, &QTreeWidget::itemCollapsed, this, [this](QTreeWidgetItem* item) {
+        if (!item || m_rebuilding) return;
+        const QVariant nodeId = item->data(0, kNodeIdRole);
+        if (nodeId.isValid()) m_collapsedNodeIds.insert(nodeId.toString());
     });
 
     m_count->setText(QStringLiteral("0 / 0"));
@@ -117,22 +142,105 @@ void FindReplacePanel::setOptions(const FindOptions& options) {
 }
 
 void FindReplacePanel::setMatches(const QVector<FindMatch>& matches, int currentIndex) {
+    m_lastMatches = matches;
+    m_lastIndex = currentIndex;
+    renderMatches();
+}
+
+QString FindReplacePanel::snippetHtml(const FindMatch& match) const {
+    if (match.preview.isEmpty()) return QStringLiteral("（空文本）");
+
+    const int previewSize = match.preview.size();
+    const int start = qBound(0, match.start, previewSize);
+    const int end = qBound(start, match.start + qMax(0, match.length), previewSize);
+    const int leftStart = qMax(0, start - kSnippetContext);
+    const int rightEnd = qMin(previewSize, end + kSnippetContext);
+
+    auto normalize = [](QString text) {
+        text.replace(QRegularExpression(QStringLiteral("\\s+")), QStringLiteral(" "));
+        return text;
+    };
+
+    QString before = normalize(match.preview.mid(leftStart, start - leftStart));
+    QString matched = normalize(match.preview.mid(start, end - start));
+    QString after = normalize(match.preview.mid(end, rightEnd - end));
+    if (leftStart > 0) before.prepend(QStringLiteral("…"));
+    if (rightEnd < previewSize) after.append(QStringLiteral("…"));
+
+    const QString color = (m_hasHostColors ? m_accentColor : palette().text().color()).name();
+    const QString escapedMatch = matched.toHtmlEscaped();
+    const QString highlighted = matched.isEmpty()
+        ? QString()
+        : QStringLiteral("<span style=\"color: %1; font-weight: 600;\">%2</span>")
+              .arg(color, escapedMatch);
+    return before.toHtmlEscaped() + highlighted + after.toHtmlEscaped();
+}
+
+void FindReplacePanel::renderMatches() {
     static constexpr int kMaxDisplayedRows = 500;
+    const QVector<FindMatch>& matches = m_lastMatches;
+    const int currentIndex = m_lastIndex;
     const int displayed = qMin(matches.size(), kMaxDisplayedRows);
+
+    QStringList groupOrder;
+    QHash<QString, QTreeWidgetItem*> groups;
+    QHash<QString, QString> groupPaths;
+    QVector<QTreeWidgetItem*> childItems(displayed, nullptr);
+    QString currentGroupNodeId;
+
     {
         const QSignalBlocker blocker(m_results);
+        m_rebuilding = true;
         m_results->clear();
+
         for (int i = 0; i < displayed; ++i) {
             const FindMatch& match = matches.at(i);
-            const QString text = match.preview.isEmpty() ? QStringLiteral("（空文本）")
-                                                         : match.preview;
-            auto* item = new QListWidgetItem(text, m_results);
-            item->setToolTip(match.nodeId);
+            QTreeWidgetItem* group = groups.value(match.nodeId, nullptr);
+            if (!group) {
+                group = new QTreeWidgetItem(m_results);
+                group->setData(0, kNodeIdRole, match.nodeId);
+                groups.insert(match.nodeId, group);
+                groupPaths.insert(match.nodeId,
+                                  match.nodePath.isEmpty() ? match.nodeId : match.nodePath);
+                groupOrder.append(match.nodeId);
+            }
+            auto* child = new QTreeWidgetItem(group);
+            child->setData(0, kMatchIndexRole, i);
+            child->setToolTip(0, match.preview);
+            auto* label = new QLabel(m_results);
+            label->setTextFormat(Qt::RichText);
+            label->setText(snippetHtml(match));
+            label->setWordWrap(false);
+            label->setTextInteractionFlags(Qt::NoTextInteraction);
+            label->setAttribute(Qt::WA_TransparentForMouseEvents);
+            m_results->setItemWidget(child, 0, label);
+            childItems[i] = child;
         }
+
         if (currentIndex >= 0 && currentIndex < displayed) {
-            m_results->setCurrentRow(currentIndex);
+            currentGroupNodeId = matches.at(currentIndex).nodeId;
+            m_collapsedNodeIds.remove(currentGroupNodeId);
         }
+
+        for (const QString& nodeId : groupOrder) {
+            QTreeWidgetItem* group = groups.value(nodeId, nullptr);
+            if (!group) continue;
+            group->setText(0, QStringLiteral("%1（%2 处）")
+                                  .arg(groupPaths.value(nodeId)).arg(group->childCount()));
+            const bool collapsed = (nodeId != currentGroupNodeId)
+                && m_collapsedNodeIds.contains(nodeId);
+            group->setExpanded(!collapsed);
+        }
+
+        m_rebuilding = false;
     }
+
+    if (currentIndex >= 0 && currentIndex < displayed) {
+        QTreeWidgetItem* current = childItems.at(currentIndex);
+        m_results->setCurrentItem(current);
+        m_results->scrollToItem(current);
+    }
+
     const int total = matches.size();
     if (total <= 0 || currentIndex < 0) {
         m_count->setText(QStringLiteral("0 / %1").arg(total));
@@ -170,7 +278,7 @@ void FindReplacePanel::applyHostColors(LeapHost* host) {
 
     setStyleSheet(QStringLiteral(
         "FindReplacePanel { background: %1; }"
-        "QLineEdit, QListWidget { color: %2; background: %3; border: 1px solid %4;"
+        "QLineEdit, QTreeWidget { color: %2; background: %3; border: 1px solid %4;"
         " border-radius: 4px; padding: 4px; }"
         "QCheckBox, QLabel { color: %2; }"
         "QPushButton { color: %2; background: %3; border: 1px solid %4;"
@@ -178,6 +286,7 @@ void FindReplacePanel::applyHostColors(LeapHost* host) {
                       .arg(window.name(), text.name(), card.name(), border.name()));
 
     refreshStatusColor();
+    if (!m_lastMatches.isEmpty()) renderMatches();
 }
 
 void FindReplacePanel::focusQuery() {
