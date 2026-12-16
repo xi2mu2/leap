@@ -24,6 +24,7 @@ public:
     void setOptions(const FindOptions& options);
     void setMatches(const QVector<FindMatch>& matches, int currentIndex);
     void setStatus(const QString& text, bool error = false);
+    QString statusText() const;
     void applyHostColors(LeapHost* host);
     void focusQuery();
 
@@ -58,6 +59,7 @@ private:
     int m_lastIndex = -1;
     QSet<QString> m_collapsedNodeIds;
     bool m_rebuilding = false;
+    QString m_truncationNotice;
     bool m_statusIsError = false;
     QColor m_textColor;
     QColor m_accentColor;

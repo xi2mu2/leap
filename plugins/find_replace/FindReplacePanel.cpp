@@ -226,7 +226,7 @@ void FindReplacePanel::renderMatches() {
             QTreeWidgetItem* group = groups.value(nodeId, nullptr);
             if (!group) continue;
             group->setText(0, QStringLiteral("%1（%2 处）")
-                                  .arg(groupPaths.value(nodeId)).arg(group->childCount()));
+                                  .arg(groupPaths.value(nodeId), QString::number(group->childCount())));
             const bool collapsed = (nodeId != currentGroupNodeId)
                 && m_collapsedNodeIds.contains(nodeId);
             group->setExpanded(!collapsed);
@@ -239,6 +239,8 @@ void FindReplacePanel::renderMatches() {
         QTreeWidgetItem* current = childItems.at(currentIndex);
         m_results->setCurrentItem(current);
         m_results->scrollToItem(current);
+    } else {
+        m_results->setCurrentItem(nullptr);
     }
 
     const int total = matches.size();
@@ -248,15 +250,26 @@ void FindReplacePanel::renderMatches() {
         m_count->setText(QStringLiteral("%1 / %2").arg(currentIndex + 1).arg(total));
     }
     if (total > kMaxDisplayedRows) {
-        m_status->setText(QStringLiteral("仅显示前 %1 条，共 %2 条")
-                              .arg(displayed).arg(total));
-    }
-}
+        m_truncationNotice = QStringLiteral("仅显示前 %1 条，共 %2 条")
+                                 .arg(displayed).arg(total);
+        m_status->setText(m_truncationNotice);
+    } else {
+        m_truncationNotice.clear();
+    }}
 
 void FindReplacePanel::setStatus(const QString& text, bool error) {
     m_statusIsError = error;
-    if (m_status) m_status->setText(text);
+    if (!m_status) return;
+    if (text.isEmpty() && !m_truncationNotice.isEmpty()) {
+        m_status->setText(m_truncationNotice);
+    } else {
+        m_status->setText(text);
+    }
     refreshStatusColor();
+}
+
+QString FindReplacePanel::statusText() const {
+    return m_status ? m_status->text() : QString();
 }
 
 void FindReplacePanel::refreshStatusColor() {

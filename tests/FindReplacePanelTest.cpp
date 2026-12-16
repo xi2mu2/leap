@@ -137,9 +137,20 @@ int groupedCapPreservesTotal() {
     FindReplacePanel panel;
     QVector<FindMatch> matches;
     for (int i = 0; i < 600; ++i) {
-        matches.append(makeMatch(QStringLiteral("1.%1").arg(i + 1),
-                                 QStringLiteral("根 › 节点%1").arg(i + 1),
-                                 QStringLiteral("item %1").arg(i), 0, 1));
+        if (i == 495) {
+            matches.append(makeMatch(QStringLiteral("1.1"), QStringLiteral("根 › 边界节点"),
+                                     QStringLiteral("item %1").arg(i), 0, 1));
+        } else {
+            matches.append(makeMatch(QStringLiteral("1.%1").arg(i + 1),
+                                     QStringLiteral("根 › 节点%1").arg(i + 1),
+                                     QStringLiteral("item %1").arg(i), 0, 1));
+        }
+    }
+    for (int i = 496; i <= 505; ++i) {
+        if (i < 600) {
+            matches[i] = makeMatch(QStringLiteral("1.1"), QStringLiteral("根 › 边界节点"),
+                                   QStringLiteral("item %1").arg(i), 0, 1);
+        }
     }
     panel.setMatches(matches, 0);
     QTreeWidget* tree = treeOf(panel);
@@ -147,6 +158,9 @@ int groupedCapPreservesTotal() {
     int shown = 0;
     for (int i = 0; i < tree->topLevelItemCount(); ++i) {
         shown += tree->topLevelItem(i)->childCount();
+        if (tree->topLevelItem(i)->text(0).contains(QStringLiteral("边界节点"))) {
+            CHECK(!tree->topLevelItem(i)->text(0).contains(QStringLiteral("11 处")));
+        }
     }
     CHECK(shown == 500);
 
@@ -161,6 +175,50 @@ int groupedCapPreservesTotal() {
     return 0;
 }
 
+int truncationNoticeSurvivesStatusClear() {
+    FindReplacePanel panel;
+    QVector<FindMatch> matches;
+    for (int i = 0; i < 600; ++i) {
+        matches.append(makeMatch(QStringLiteral("1.%1").arg(i + 1),
+                                 QStringLiteral("根 › 节点%1").arg(i + 1),
+                                 QStringLiteral("item %1").arg(i), 0, 1));
+    }
+    panel.setMatches(matches, 0);
+    panel.setStatus(QString());
+    CHECK(panel.statusText().contains(QStringLiteral("仅显示前 500 条")));
+    panel.setStatus(QStringLiteral("没有匹配"), true);
+    CHECK(panel.statusText().contains(QStringLiteral("没有匹配")));
+    return 0;
+}
+
+int percentInNodePathIsNotExpanded() {
+    FindReplacePanel panel;
+    QVector<FindMatch> matches;
+    matches.append(makeMatch(QStringLiteral("1.1"), QStringLiteral("增长 %2"),
+                             QStringLiteral("item"), 0, 1));
+    panel.setMatches(matches, 0);
+    QTreeWidget* tree = treeOf(panel);
+    CHECK(tree != nullptr);
+    CHECK(tree->topLevelItem(0)->text(0)
+          == QStringLiteral("增长 %2（1 处）"));
+    return 0;
+}
+
+int staleSelectionClearedPastDisplayCap() {
+    FindReplacePanel panel;
+    QVector<FindMatch> matches;
+    for (int i = 0; i < 600; ++i) {
+        matches.append(makeMatch(QStringLiteral("1.%1").arg(i + 1),
+                                 QStringLiteral("根 › 节点%1").arg(i + 1),
+                                 QStringLiteral("item %1").arg(i), 0, 1));
+    }
+    panel.setMatches(matches, 505);
+    QTreeWidget* tree = treeOf(panel);
+    CHECK(tree != nullptr);
+    CHECK(tree->currentItem() == nullptr);
+    return 0;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -169,6 +227,9 @@ int main(int argc, char** argv) {
     if (groupHeaderClickDoesNotActivate() != 0) return 1;
     if (collapseStateSurvivesRefreshAndNavigationExpands() != 0) return 1;
     if (groupedCapPreservesTotal() != 0) return 1;
+    if (truncationNoticeSurvivesStatusClear() != 0) return 1;
+    if (percentInNodePathIsNotExpanded() != 0) return 1;
+    if (staleSelectionClearedPastDisplayCap() != 0) return 1;
     qInfo() << "FindReplacePanelTest passed";
     return 0;
 }
