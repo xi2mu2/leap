@@ -2,9 +2,12 @@
 
 #include <QApplication>
 #include <QDebug>
+#include <QFont>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QString>
+#include <QTextCursor>
+#include <QTextDocument>
 
 #define CHECK(condition) do { \
     if (!(condition)) { \
@@ -116,12 +119,158 @@ int regexGuardsAndUnicode() {
     return 0;
 }
 
+QJsonObject richDoc() {
+    QJsonObject rich = textBlock(QStringLiteral("alpha target omega"),
+        QStringLiteral("<p><b>alpha target</b> omega</p>"));
+    rich[QStringLiteral("textWidth")] = 240;
+    QJsonObject image;
+    image[QStringLiteral("type")] = QStringLiteral("image");
+    image[QStringLiteral("data")] = QStringLiteral("abc");
+    QJsonObject formula;
+    formula[QStringLiteral("type")] = QStringLiteral("formula");
+    formula[QStringLiteral("latex")] = QStringLiteral("x^2");
+    return makeNode(QStringLiteral("1"), QJsonArray{rich, image, formula});
+}
+
+int replaceOnePreservesFormatting() {
+    QJsonObject doc = richDoc();
+    const QJsonObject before = doc;
+    const FindMatch match =
+        FindReplaceEngine::findMatches(doc, QStringLiteral("target"), FindOptions{}).value(0);
+    CHECK(match.nodeId == QStringLiteral("1") && match.start == 6 && match.length == 6);
+
+    QString error;
+    CHECK(FindReplaceEngine::replaceOne(doc, match, QStringLiteral("there"), &error));
+    const QJsonArray blocks = doc[QStringLiteral("blocks")].toArray();
+    const QJsonObject block = blocks.at(0).toObject();
+    CHECK(block[QStringLiteral("text")].toString() == QStringLiteral("alpha there omega"));
+    CHECK(block.contains(QStringLiteral("html")));
+    CHECK(block[QStringLiteral("html")].toString().contains(QStringLiteral("there")));
+    CHECK(!block[QStringLiteral("html")].toString().contains(QStringLiteral("target")));
+    CHECK(block[QStringLiteral("textWidth")].toInt() == 240);
+    CHECK(blocks.at(1) == before[QStringLiteral("blocks")].toArray().at(1));
+    CHECK(blocks.at(2) == before[QStringLiteral("blocks")].toArray().at(2));
+
+    QTextDocument parsed;
+    parsed.setHtml(block[QStringLiteral("html")].toString());
+    CHECK(parsed.toPlainText().trimmed() == QStringLiteral("alpha there omega"));
+    QTextCursor bold(&parsed);
+    bold.setPosition(0);
+    bold.setPosition(1, QTextCursor::KeepAnchor);
+    CHECK(bold.charFormat().fontWeight() >= QFont::Bold);
+    QTextCursor plain(&parsed);
+    plain.setPosition(12);
+    plain.setPosition(13, QTextCursor::KeepAnchor);
+    CHECK(plain.charFormat().fontWeight() < QFont::Bold);
+    return 0;
+}
+
+int replaceOnePlainTextDoesNotAddHtml() {
+    QJsonObject doc = makeNode(
+        QStringLiteral("1"), QJsonArray{textBlock(QStringLiteral("find find"))});
+    const QVector<FindMatch> matches =
+        FindReplaceEngine::findMatches(doc, QStringLiteral("find"), FindOptions{});
+    CHECK(matches.size() == 2);
+    QString error;
+    CHECK(FindReplaceEngine::replaceOne(doc, matches.at(1), QStringLiteral("there"), &error));
+    const QJsonObject block =
+        doc[QStringLiteral("blocks")].toArray().at(0).toObject();
+    CHECK(block[QStringLiteral("text")].toString() == QStringLiteral("find there"));
+    CHECK(!block.contains(QStringLiteral("html")));
+    return 0;
+}
+
+int replaceAllUsesLiteralAndKeepsOtherBlocks() {
+    QJsonObject doc = makeNode(
+        QStringLiteral("1"),
+        QJsonArray{textBlock(QStringLiteral("a1 b2")),
+                   textBlock(QStringLiteral("plain a1"))});
+    FindOptions regex;
+    regex.useRegex = true;
+    QString error;
+    int count = FindReplaceEngine::replaceAll(
+        doc, QStringLiteral("([a-z])(\\d)"), QStringLiteral("$2\\1"), regex, &error);
+    CHECK(error.isEmpty());
+    CHECK(count == 3);
+    const QJsonArray blocks = doc[QStringLiteral("blocks")].toArray();
+    CHECK(blocks.at(0).toObject()[QStringLiteral("text")].toString()
+          == QStringLiteral("$2\\1 $2\\1"));
+    CHECK(blocks.at(1).toObject()[QStringLiteral("text")].toString()
+          == QStringLiteral("plain $2\\1"));
+    CHECK(!blocks.at(1).toObject().contains(QStringLiteral("html")));
+
+    QJsonObject rich = richDoc();
+    const QJsonObject before = rich;
+    count = FindReplaceEngine::replaceAll(
+        rich, QStringLiteral("target"), QStringLiteral("there"), FindOptions{}, &error);
+    CHECK(count == 1);
+    CHECK(rich[QStringLiteral("blocks")].toArray().at(0).toObject()
+              [QStringLiteral("html")].toString().contains(QStringLiteral("there")));
+    CHECK(rich[QStringLiteral("blocks")].toArray().at(1)
+          == before[QStringLiteral("blocks")].toArray().at(1));
+    CHECK(rich[QStringLiteral("blocks")].toArray().at(2)
+          == before[QStringLiteral("blocks")].toArray().at(2));
+
+    QJsonObject invalid = richDoc();
+    const QJsonObject invalidBefore = invalid;
+    error.clear();
+    count = FindReplaceEngine::replaceAll(invalid, QStringLiteral("("),
+                                          QStringLiteral("x"), regex, &error);
+    CHECK(count == 0);
+    CHECK(!error.isEmpty());
+    CHECK(invalid == invalidBefore);
+    return 0;
+}
+
+int replaceOneRejectsStaleOrNonTextMatches() {
+    QJsonObject doc = makeNode(
+        QStringLiteral("1"), QJsonArray{textBlock(QStringLiteral("abc target"))});
+    const FindMatch base =
+        FindReplaceEngine::findMatches(doc, QStringLiteral("target"), FindOptions{}).value(0);
+    const QJsonObject before = doc;
+    QString error;
+
+    FindMatch stale = base;
+    stale.start = 999;
+    CHECK(!FindReplaceEngine::replaceOne(doc, stale, QStringLiteral("x"), &error));
+    CHECK(!error.isEmpty());
+    CHECK(doc == before);
+
+    FindMatch missing = base;
+    missing.nodeId = QStringLiteral("9.9");
+    error.clear();
+    CHECK(!FindReplaceEngine::replaceOne(doc, missing, QStringLiteral("x"), &error));
+    CHECK(!error.isEmpty());
+    CHECK(doc == before);
+
+    QJsonObject media;
+    media[QStringLiteral("type")] = QStringLiteral("formula");
+    media[QStringLiteral("latex")] = QStringLiteral("x^2");
+    QJsonObject withMedia =
+        makeNode(QStringLiteral("1"), QJsonArray{textBlock(QStringLiteral("abc")), media});
+    const QJsonObject mediaBefore = withMedia;
+    FindMatch nonText;
+    nonText.nodeId = QStringLiteral("1");
+    nonText.blockIndex = 1;
+    nonText.start = 0;
+    nonText.length = 1;
+    error.clear();
+    CHECK(!FindReplaceEngine::replaceOne(withMedia, nonText, QStringLiteral("x"), &error));
+    CHECK(!error.isEmpty());
+    CHECK(withMedia == mediaBefore);
+    return 0;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
     QApplication app(argc, argv);
     if (literalSearchAndOptions() != 0) return 1;
     if (regexGuardsAndUnicode() != 0) return 1;
-    qInfo() << "FindReplaceEngineTest (search) passed";
+    if (replaceOnePreservesFormatting() != 0) return 1;
+    if (replaceOnePlainTextDoesNotAddHtml() != 0) return 1;
+    if (replaceAllUsesLiteralAndKeepsOtherBlocks() != 0) return 1;
+    if (replaceOneRejectsStaleOrNonTextMatches() != 0) return 1;
+    qInfo() << "FindReplaceEngineTest passed";
     return 0;
 }

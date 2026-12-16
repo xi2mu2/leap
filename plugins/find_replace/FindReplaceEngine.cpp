@@ -2,9 +2,14 @@
 
 #include <QChar>
 #include <QJsonArray>
+#include <QJsonObject>
 #include <QRegularExpression>
 #include <QStringList>
+#include <QTextCursor>
 #include <QTextDocument>
+
+#include <algorithm>
+#include <functional>
 
 namespace {
 
@@ -76,6 +81,82 @@ void collectMatches(const QJsonObject& node, const QString& nodeId,
     }
 }
 
+bool updateNodeInDocument(QJsonObject& node, const QString& prefix, const QString& target,
+                          const std::function<bool(QJsonObject&)>& fn) {
+    if (prefix == target) return fn(node);
+    if (!target.startsWith(prefix + QLatin1Char('.'))) return false;
+
+    const QString rest = target.mid(prefix.size() + 1);
+    const int dot = rest.indexOf(QLatin1Char('.'));
+    const QString segment = dot < 0 ? rest : rest.left(dot);
+    const QString childPrefix = prefix + QLatin1Char('.') + segment;
+
+    if (segment.startsWith(QLatin1Char('s'))) {
+        bool ok = false;
+        const int index = segment.mid(1).toInt(&ok) - 1;
+        QJsonArray summaries = node.value(QStringLiteral("summaries")).toArray();
+        if (!ok || index < 0 || index >= summaries.size()) return false;
+        QJsonObject child = summaries.at(index).toObject();
+        if (!updateNodeInDocument(child, childPrefix, target, fn)) return false;
+        summaries[index] = child;
+        node[QStringLiteral("summaries")] = summaries;
+        return true;
+    }
+
+    bool ok = false;
+    const int index = segment.toInt(&ok) - 1;
+    QJsonArray children = node.value(QStringLiteral("children")).toArray();
+    if (!ok || index < 0 || index >= children.size()) return false;
+    QJsonObject child = children.at(index).toObject();
+    if (!updateNodeInDocument(child, childPrefix, target, fn)) return false;
+    children[index] = child;
+    node[QStringLiteral("children")] = children;
+    return true;
+}
+
+bool applyBlockReplacement(QJsonObject& block, const QJsonObject& original,
+                           const QVector<FindMatch>& matches, const QString& replacement,
+                           QString* error) {
+    if (block.value(QStringLiteral("type")).toString() != QStringLiteral("text")) {
+        if (error) *error = QStringLiteral("目标块不是文本块");
+        return false;
+    }
+    if (matches.isEmpty()) return true;
+
+    const QString html = block.value(QStringLiteral("html")).toString();
+    QTextDocument textDoc;
+    if (!html.isEmpty()) {
+        textDoc.setHtml(html);
+    } else {
+        textDoc.setPlainText(original.value(QStringLiteral("text")).toString());
+    }
+
+    QVector<FindMatch> ordered = matches;
+    std::sort(ordered.begin(), ordered.end(), [](const FindMatch& a, const FindMatch& b) {
+        return a.start > b.start;
+    });
+    for (const FindMatch& match : ordered) {
+        if (match.length <= 0 || match.start < 0
+            || match.start + match.length > textDoc.toPlainText().size()) {
+            if (error) *error = QStringLiteral("匹配位置超出文本范围");
+            return false;
+        }
+        QTextCursor formatCursor(&textDoc);
+        formatCursor.setPosition(match.start);
+        const QTextCharFormat format = formatCursor.charFormat();
+        QTextCursor replaceCursor(&textDoc);
+        replaceCursor.setPosition(match.start);
+        replaceCursor.setPosition(match.start + match.length, QTextCursor::KeepAnchor);
+        replaceCursor.insertText(replacement, format);
+    }
+
+    block[QStringLiteral("text")] = textDoc.toPlainText();
+    if (original.contains(QStringLiteral("html"))) {
+        block[QStringLiteral("html")] = textDoc.toHtml();
+    }
+    return true;
+}
+
 } // namespace
 
 bool FindReplaceEngine::validatePattern(const QString& query, const FindOptions& options,
@@ -106,4 +187,158 @@ QVector<FindMatch> FindReplaceEngine::findMatches(const QJsonObject& doc, const 
 
     collectMatches(doc, QStringLiteral("1"), pattern, options.wholeWord, &matches);
     return matches;
+}
+
+bool FindReplaceEngine::replaceOne(QJsonObject& doc, const FindMatch& match,
+                                   const QString& replacement, QString* error) {
+    if (doc.isEmpty()) {
+        if (error) *error = QStringLiteral("文档为空");
+        return false;
+    }
+    if (match.nodeId.isEmpty() || match.blockIndex < 0 || match.start < 0 || match.length <= 0) {
+        if (error) *error = QStringLiteral("匹配无效");
+        return false;
+    }
+
+    QJsonObject working = doc;
+    bool foundNode = false;
+    bool foundBlock = false;
+    bool success = false;
+    const QString message = QStringLiteral("无法定位匹配");
+
+    const bool found = updateNodeInDocument(
+        working, QStringLiteral("1"), match.nodeId,
+        [&](QJsonObject& node) -> bool {
+            foundNode = true;
+            QJsonArray blocks = node.value(QStringLiteral("blocks")).toArray();
+            if (match.blockIndex >= blocks.size()) {
+                if (error) *error = message;
+                return true;
+            }
+            QJsonObject block = blocks.at(match.blockIndex).toObject();
+            if (block.value(QStringLiteral("type")).toString() != QStringLiteral("text")) {
+                if (error) *error = QStringLiteral("目标块不是文本块");
+                return true;
+            }
+            const QString plain = blockPlainText(block);
+            if (match.start + match.length > plain.size()) {
+                if (error) *error = QStringLiteral("匹配位置超出文本范围");
+                return true;
+            }
+            QTextDocument textDoc;
+            const QString html = block.value(QStringLiteral("html")).toString();
+            if (!html.isEmpty()) {
+                textDoc.setHtml(html);
+            } else {
+                textDoc.setPlainText(plain);
+            }
+            QTextCursor formatCursor(&textDoc);
+            formatCursor.setPosition(match.start);
+            const QTextCharFormat format = formatCursor.charFormat();
+            QTextCursor replaceCursor(&textDoc);
+            replaceCursor.setPosition(match.start);
+            replaceCursor.setPosition(match.start + match.length, QTextCursor::KeepAnchor);
+            replaceCursor.insertText(replacement, format);
+            block[QStringLiteral("text")] = textDoc.toPlainText();
+            if (html.size() > 0 || block.contains(QStringLiteral("html"))) {
+                block[QStringLiteral("html")] = textDoc.toHtml();
+            }
+            blocks[match.blockIndex] = block;
+            node[QStringLiteral("blocks")] = blocks;
+            foundBlock = true;
+            success = true;
+            return true;
+        });
+
+    if (!found) {
+        if (error) *error = message;
+        return false;
+    }
+    if (!success) {
+        if (error && error->isEmpty()) *error = message;
+        return false;
+    }
+    Q_UNUSED(foundBlock);
+    Q_UNUSED(foundNode);
+    doc = working;
+    return true;
+}
+
+int FindReplaceEngine::replaceAll(QJsonObject& doc, const QString& query,
+                                  const QString& replacement, const FindOptions& options,
+                                  QString* error) {
+    if (query.isEmpty()) {
+        if (error) error->clear();
+        return 0;
+    }
+    if (!validatePattern(query, options, error)) return 0;
+    if (doc.isEmpty()) {
+        if (error) error->clear();
+        return 0;
+    }
+
+    const QVector<FindMatch> matches = findMatches(doc, query, options);
+    if (matches.isEmpty()) {
+        if (error) error->clear();
+        return 0;
+    }
+
+    QJsonObject working = doc;
+    QVector<FindMatch> group;
+    QString nodeId;
+    int blockIndex = -1;
+    QString failure;
+    int total = 0;
+
+    auto flushGroup = [&]() -> bool {
+        if (group.isEmpty()) return true;
+        bool applied = false;
+        updateNodeInDocument(working, QStringLiteral("1"), nodeId,
+                             [&](QJsonObject& node) -> bool {
+                                 QJsonArray blocks = node.value(QStringLiteral("blocks")).toArray();
+                                 if (blockIndex < 0 || blockIndex >= blocks.size()) {
+                                     failure = QStringLiteral("无法定位匹配");
+                                     return true;
+                                 }
+                                 const QJsonObject original = blocks.at(blockIndex).toObject();
+                                 QJsonObject block = original;
+                                 if (!applyBlockReplacement(block, original, group, replacement,
+                                                            &failure)) {
+                                     return true;
+                                 }
+                                 blocks[blockIndex] = block;
+                                 node[QStringLiteral("blocks")] = blocks;
+                                 applied = true;
+                                 return true;
+                             });
+        if (!applied) {
+            if (failure.isEmpty()) failure = QStringLiteral("无法定位匹配");
+            return false;
+        }
+        total += group.size();
+        group.clear();
+        return true;
+    };
+
+    for (const FindMatch& match : matches) {
+        if (match.nodeId == nodeId && match.blockIndex == blockIndex) {
+            group.append(match);
+            continue;
+        }
+        if (!flushGroup()) {
+            if (error) *error = failure;
+            return 0;
+        }
+        nodeId = match.nodeId;
+        blockIndex = match.blockIndex;
+        group.append(match);
+    }
+    if (!flushGroup()) {
+        if (error) *error = failure;
+        return 0;
+    }
+
+    doc = working;
+    if (error) error->clear();
+    return total;
 }

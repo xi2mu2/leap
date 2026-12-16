@@ -24,4 +24,8 @@ public:
                                 QString* error = nullptr);
     static QVector<FindMatch> findMatches(const QJsonObject& doc, const QString& query,
                                           const FindOptions& options);
+    static bool replaceOne(QJsonObject& doc, const FindMatch& match, const QString& replacement,
+                           QString* error = nullptr);
+    static int replaceAll(QJsonObject& doc, const QString& query, const QString& replacement,
+                          const FindOptions& options, QString* error = nullptr);
 };
