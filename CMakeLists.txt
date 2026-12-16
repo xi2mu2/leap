@@ -367,6 +367,16 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME mindmap_plugin_api_test COMMAND mindmap_plugin_api_test)
     set_tests_properties(mindmap_plugin_api_test PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+    add_executable(mindmap_find_replace_engine_test
+        tests/FindReplaceEngineTest.cpp
+        plugins/find_replace/FindReplaceEngine.cpp
+        plugins/find_replace/FindReplaceEngine.h)
+    target_include_directories(mindmap_find_replace_engine_test PRIVATE "${CMAKE_SOURCE_DIR}")
+    target_link_libraries(mindmap_find_replace_engine_test PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets)
+    add_test(NAME mindmap_find_replace_engine_test COMMAND mindmap_find_replace_engine_test)
+    set_tests_properties(mindmap_find_replace_engine_test PROPERTIES
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 30)
 endif()
 
 # 【新增】Windows 下链接 dwmapi 库（用于深色模式标题栏）
