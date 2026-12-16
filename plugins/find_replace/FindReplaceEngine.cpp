@@ -54,6 +54,7 @@ void appendBlockMatches(const QJsonObject& block, const QString& nodeId, int blo
         result.start = start;
         result.length = end - start;
         result.preview = plain;
+        result.matchedText = plain.mid(start, end - start);
         out->append(result);
     }
 }
@@ -143,6 +144,7 @@ bool applyBlockReplacement(QJsonObject& block, const QJsonObject& original,
         }
         QTextCursor formatCursor(&textDoc);
         formatCursor.setPosition(match.start);
+        formatCursor.setPosition(match.start + 1, QTextCursor::KeepAnchor);
         const QTextCharFormat format = formatCursor.charFormat();
         QTextCursor replaceCursor(&textDoc);
         replaceCursor.setPosition(match.start);
@@ -225,6 +227,11 @@ bool FindReplaceEngine::replaceOne(QJsonObject& doc, const FindMatch& match,
                 if (error) *error = QStringLiteral("匹配位置超出文本范围");
                 return true;
             }
+            if (!match.matchedText.isEmpty()
+                && plain.mid(match.start, match.length) != match.matchedText) {
+                if (error) *error = QStringLiteral("匹配已过期，请重新查找");
+                return true;
+            }
             QTextDocument textDoc;
             const QString html = block.value(QStringLiteral("html")).toString();
             if (!html.isEmpty()) {
@@ -234,6 +241,7 @@ bool FindReplaceEngine::replaceOne(QJsonObject& doc, const FindMatch& match,
             }
             QTextCursor formatCursor(&textDoc);
             formatCursor.setPosition(match.start);
+            formatCursor.setPosition(match.start + 1, QTextCursor::KeepAnchor);
             const QTextCharFormat format = formatCursor.charFormat();
             QTextCursor replaceCursor(&textDoc);
             replaceCursor.setPosition(match.start);

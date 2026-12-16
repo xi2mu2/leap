@@ -165,6 +165,28 @@ int replaceOnePreservesFormatting() {
     return 0;
 }
 
+int replaceOneTakesFormatFromFirstMatchedChar() {
+    QJsonObject doc = makeNode(
+        QStringLiteral("1"),
+        QJsonArray{textBlock(QStringLiteral("alpha target omega"),
+                             QStringLiteral("<p>alpha <b>target</b> omega</p>"))});
+    const FindMatch match =
+        FindReplaceEngine::findMatches(doc, QStringLiteral("target"), FindOptions{}).value(0);
+    QString error;
+    CHECK(FindReplaceEngine::replaceOne(doc, match, QStringLiteral("there"), &error));
+    const QJsonObject block = doc[QStringLiteral("blocks")].toArray().at(0).toObject();
+    CHECK(block[QStringLiteral("text")].toString() == QStringLiteral("alpha there omega"));
+
+    QTextDocument parsed;
+    parsed.setHtml(block[QStringLiteral("html")].toString());
+    QTextCursor replacement(&parsed);
+    replacement.setPosition(6);
+    replacement.setPosition(11, QTextCursor::KeepAnchor);
+    CHECK(replacement.selectedText() == QStringLiteral("there"));
+    CHECK(replacement.charFormat().fontWeight() >= QFont::Bold);
+    return 0;
+}
+
 int replaceOnePlainTextDoesNotAddHtml() {
     QJsonObject doc = makeNode(
         QStringLiteral("1"), QJsonArray{textBlock(QStringLiteral("find find"))});
@@ -236,6 +258,16 @@ int replaceOneRejectsStaleOrNonTextMatches() {
     CHECK(!error.isEmpty());
     CHECK(doc == before);
 
+    // 文档在查找后发生变化：同一位置已经不是原来的匹配文字。
+    QJsonObject changed = makeNode(
+        QStringLiteral("1"), QJsonArray{textBlock(QStringLiteral("abc xxxxxx"))});
+    FindMatch inRange = base;
+    error.clear();
+    CHECK(!FindReplaceEngine::replaceOne(changed, inRange, QStringLiteral("x"), &error));
+    CHECK(!error.isEmpty());
+    CHECK(changed == makeNode(QStringLiteral("1"),
+                              QJsonArray{textBlock(QStringLiteral("abc xxxxxx"))}));
+
     FindMatch missing = base;
     missing.nodeId = QStringLiteral("9.9");
     error.clear();
@@ -269,6 +301,7 @@ int main(int argc, char** argv) {
     if (regexGuardsAndUnicode() != 0) return 1;
     if (replaceOnePreservesFormatting() != 0) return 1;
     if (replaceOnePlainTextDoesNotAddHtml() != 0) return 1;
+    if (replaceOneTakesFormatFromFirstMatchedChar() != 0) return 1;
     if (replaceAllUsesLiteralAndKeepsOtherBlocks() != 0) return 1;
     if (replaceOneRejectsStaleOrNonTextMatches() != 0) return 1;
     qInfo() << "FindReplaceEngineTest passed";
