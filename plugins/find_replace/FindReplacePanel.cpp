@@ -27,6 +27,10 @@ FindReplacePanel::FindReplacePanel(QWidget* parent)
     m_query->setPlaceholderText(QStringLiteral("查找文本或正则表达式"));
     layout->addWidget(m_query);
 
+    m_replacement = new QLineEdit(this);
+    m_replacement->setPlaceholderText(QStringLiteral("替换为"));
+    layout->addWidget(m_replacement);
+
     auto* optionsRow = new QHBoxLayout();
     m_caseSensitive = new QCheckBox(QStringLiteral("区分大小写"), this);
     m_wholeWord = new QCheckBox(QStringLiteral("全字匹配"), this);
@@ -46,6 +50,14 @@ FindReplacePanel::FindReplacePanel(QWidget* parent)
     countRow->addWidget(m_prev);
     countRow->addWidget(m_next);
     layout->addLayout(countRow);
+
+    auto* replaceRow = new QHBoxLayout();
+    replaceRow->addStretch(1);
+    auto* replaceButton = new QPushButton(QStringLiteral("替换"), this);
+    auto* replaceAllButton = new QPushButton(QStringLiteral("全部替换"), this);
+    replaceRow->addWidget(replaceButton);
+    replaceRow->addWidget(replaceAllButton);
+    layout->addLayout(replaceRow);
 
     m_results = new QListWidget(this);
     m_results->setSelectionMode(QAbstractItemView::SingleSelection);
@@ -69,6 +81,8 @@ FindReplacePanel::FindReplacePanel(QWidget* parent)
     });
     connect(m_prev, &QPushButton::clicked, this, &FindReplacePanel::previousRequested);
     connect(m_next, &QPushButton::clicked, this, &FindReplacePanel::nextRequested);
+    connect(replaceButton, &QPushButton::clicked, this, &FindReplacePanel::replaceRequested);
+    connect(replaceAllButton, &QPushButton::clicked, this, &FindReplacePanel::replaceAllRequested);
     connect(m_results, &QListWidget::itemClicked, this, [this](QListWidgetItem* item) {
         const int row = m_results->row(item);
         if (row >= 0) emit matchActivated(row);
@@ -79,6 +93,10 @@ FindReplacePanel::FindReplacePanel(QWidget* parent)
 
 QString FindReplacePanel::query() const {
     return m_query ? m_query->text() : QString();
+}
+
+QString FindReplacePanel::replacement() const {
+    return m_replacement ? m_replacement->text() : QString();
 }
 
 FindOptions FindReplacePanel::options() const {

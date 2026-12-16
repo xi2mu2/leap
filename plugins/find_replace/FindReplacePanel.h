@@ -18,6 +18,7 @@ class FindReplacePanel : public QDialog {
 public:
     explicit FindReplacePanel(QWidget* parent = nullptr);
     QString query() const;
+    QString replacement() const;
     FindOptions options() const;
     void setOptions(const FindOptions& options);
     void setMatches(const QVector<FindMatch>& matches, int currentIndex);
@@ -30,6 +31,8 @@ signals:
     void previousRequested();
     void nextRequested();
     void matchActivated(int index);
+    void replaceRequested();
+    void replaceAllRequested();
     void closed(const QSize& size);
 
 protected:
@@ -40,6 +43,7 @@ private:
     void refreshStatusColor();
 
     QLineEdit* m_query = nullptr;
+    QLineEdit* m_replacement = nullptr;
     QCheckBox* m_caseSensitive = nullptr;
     QCheckBox* m_wholeWord = nullptr;
     QCheckBox* m_useRegex = nullptr;

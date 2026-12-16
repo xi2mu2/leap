@@ -26,6 +26,8 @@ private:
     void selectMatch(int index);
     void nextMatch();
     void previousMatch();
+    void replaceCurrent();
+    void replaceAll();
 
     LeapHost* m_host = nullptr;
     LeapDocumentWriter* m_writer = nullptr;
@@ -99,6 +101,10 @@ void FindReplacePlugin::showPanel() {
             &FindReplacePlugin::nextMatch);
     connect(panel, &FindReplacePanel::matchActivated, this,
             &FindReplacePlugin::selectMatch);
+    connect(panel, &FindReplacePanel::replaceRequested, this,
+            &FindReplacePlugin::replaceCurrent);
+    connect(panel, &FindReplacePanel::replaceAllRequested, this,
+            &FindReplacePlugin::replaceAll);
     m_panel = panel;
     panel->show();
     panel->focusQuery();
@@ -160,6 +166,58 @@ void FindReplacePlugin::previousMatch() {
     if (!m_panel || m_matches.isEmpty()) return;
     const int prev = (m_currentIndex <= 0) ? m_matches.size() - 1 : m_currentIndex - 1;
     selectMatch(prev);
+}
+
+void FindReplacePlugin::replaceCurrent() {
+    if (!m_panel || !m_host || !m_writer) return;
+    if (m_matches.isEmpty() || m_currentIndex < 0 || m_currentIndex >= m_matches.size()) {
+        m_panel->setStatus(QStringLiteral("没有可替换的匹配"), true);
+        return;
+    }
+    const FindMatch match = m_matches.at(m_currentIndex);
+    QJsonObject doc = m_host->documentToJson();
+    QString error;
+    if (!FindReplaceEngine::replaceOne(doc, match, m_panel->replacement(), &error)) {
+        m_panel->setStatus(error.isEmpty() ? QStringLiteral("替换失败") : error, true);
+        return;
+    }
+    if (!m_writer->replaceDocument(doc)) {
+        m_panel->setStatus(QStringLiteral("替换文档失败"), true);
+        return;
+    }
+    const int oldIndex = m_currentIndex;
+    m_panel->setStatus(QStringLiteral("已替换 1 处"));
+    QTimer::singleShot(0, this, [this, oldIndex]() {
+        if (!m_panel) return;
+        refreshMatches(oldIndex);
+        if (m_currentIndex >= 0) selectMatch(m_currentIndex);
+    });
+}
+
+void FindReplacePlugin::replaceAll() {
+    if (!m_panel || !m_host || !m_writer) return;
+    QJsonObject doc = m_host->documentToJson();
+    QString error;
+    const int replaced = FindReplaceEngine::replaceAll(
+        doc, m_panel->query(), m_panel->replacement(), m_panel->options(), &error);
+    if (!error.isEmpty()) {
+        m_panel->setStatus(error, true);
+        return;
+    }
+    if (replaced == 0) {
+        m_panel->setStatus(QStringLiteral("没有可替换的匹配"), true);
+        return;
+    }
+    if (!m_writer->replaceDocument(doc)) {
+        m_panel->setStatus(QStringLiteral("替换文档失败"), true);
+        return;
+    }
+    m_panel->setStatus(QStringLiteral("已替换 %1 处").arg(replaced));
+    QTimer::singleShot(0, this, [this]() {
+        if (!m_panel) return;
+        refreshMatches(0);
+        if (m_currentIndex >= 0) selectMatch(0);
+    });
 }
 
 #include "FindReplacePlugin.moc"
