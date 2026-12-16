@@ -3,6 +3,7 @@
 #include <QString>
 #include <QJsonObject>
 #include <QGraphicsScene>
+#include <QHash>
 #include <functional>
 #include "MindMapStyle.h"
 
@@ -33,6 +34,13 @@ public:
                                      const LoadProgressCallback& progress = {});
     static QString fileFilter();
     static QString ensureExtension(const QString& filePath);
+
+    // 位置式节点 ID（与文件里的 id 一致）：根 "1"、子 "1.2"、概要 "1.s1"。
+    // 插件接口和关系连线都用这套 ID 定位节点；它随结构变化而移位，
+    // 所以只在一次操作/快照内有效。
+    static QString idForNode(const MindMapNode* node);
+    // 整棵树（含概要节点）的 ID -> 节点映射。
+    static QHash<QString, MindMapNode*> nodeIdMap(MindMapNode* root);
 
     // 加载（反序列化）期间为 true：applyStyle 此时不清除文件里显式保存的
     // 段落格式（对齐/行距），否则打开文件后用户设过的居中、行距会消失。

@@ -357,6 +357,16 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME mindmap_document_replace_test COMMAND mindmap_document_replace_test)
     set_tests_properties(mindmap_document_replace_test PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    # API 5：按节点 id 定位/读写（LeapNavigator / LeapIndexedEditor）与命令派发（LeapCommandHost）。
+    add_executable(mindmap_plugin_api_test
+        tests/MindMapPluginApiTest.cpp ${LEAP_CACHE_TEST_SOURCES})
+    target_include_directories(mindmap_plugin_api_test PRIVATE "${CMAKE_SOURCE_DIR}" "${CMAKE_SOURCE_DIR}/libs" "${LEAP_GENERATED_DIR}")
+    target_link_libraries(mindmap_plugin_api_test PRIVATE ${LEAP_MAIN_TEST_LINK_LIBS})
+    if(WIN32)
+        target_link_libraries(mindmap_plugin_api_test PRIVATE dwmapi bcrypt)
+    endif()
+    add_test(NAME mindmap_plugin_api_test COMMAND mindmap_plugin_api_test)
+    set_tests_properties(mindmap_plugin_api_test PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 endif()
 
 # 【新增】Windows 下链接 dwmapi 库（用于深色模式标题栏）

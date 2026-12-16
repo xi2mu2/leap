@@ -754,6 +754,18 @@ void MainWindow::applyPluginSidebarTheme(bool dark) {
 void MainWindow::setupPlugins() {
     m_pluginHost = new LeapHostBridge(this, m_pluginSidebarBody, m_fileMenu,
                                       m_scene, m_undoStack, m_view, this);
+    // 插件命令落点：桥接层不 include MainWindow.h，由这里注入。
+    m_pluginHost->setCommandHandler([this](const QString& commandId) -> bool {
+        if (commandId == QLatin1String("new")) { onNew(); return true; }
+        if (commandId == QLatin1String("open")) { onOpen(); return true; }
+        if (commandId == QLatin1String("save")) { onSave(); return true; }
+        if (commandId == QLatin1String("saveAs")) { onSaveAs(); return true; }
+        if (commandId == QLatin1String("arrange")) { onArrange(); return true; }
+        if (commandId == QLatin1String("settings")) { onSettings(); return true; }
+        if (commandId == QLatin1String("showPluginSidebar")) { setPluginSidebarVisible(true); return true; }
+        if (commandId == QLatin1String("togglePluginSidebar")) { setPluginSidebarVisible(!m_pluginSidebarVisible); return true; }
+        return false;
+    });
     m_pluginManager = new PluginManager();
     m_pluginManager->loadAll(PluginManager::defaultPluginRoot(), m_pluginHost);
     // 事件接收器要在加载完之后才拿得到（插件在 activate 里才有机会实现它）。
@@ -765,6 +777,15 @@ void MainWindow::setupPlugins() {
     if (m_undoStack) {
         connect(m_undoStack, &QUndoStack::indexChanged, this, [this](int) {
             if (m_pluginHost) m_pluginHost->notifyDocumentChanged();
+        });
+    }
+    // 节点选中状态变化：MindMapNode 用的是自定义 m_isSelected，不走
+    // QGraphicsItem::setSelected，因此 QGraphicsScene::selectionChanged 不会触发；
+    // 真正的通知信号是 MindMapView::nodeSelectionChanged（零延时合并防抖）。
+    if (m_view) {
+        connect(m_view, &MindMapView::nodeSelectionChanged, this, [this]() {
+            if (!m_pluginHost || !m_view) return;
+            m_pluginHost->notifySelectionChanged(m_view->selectedNodeCount() > 0);
         });
     }
     if (m_scene) {

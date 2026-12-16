@@ -9,6 +9,8 @@
 #include <QObject>
 #include <QString>
 
+#include <functional>
+
 class MainWindow;
 class MindMapView;
 class QGraphicsScene;
@@ -22,15 +24,22 @@ class QMenu;
 // 单独成文件是为了让 MainWindow 不直接依赖插件接口的细节，
 // 也方便将来换成方案 2 的具名插槽实现。
 //
-// 除了 LeapHost，它同时实现三个可选接口：
-//   LeapDocumentEditor —— 改文档（都走既有撤销命令，插件无需感知 MindMapNode）
+// 除了 LeapHost，它同时实现几个可选接口：
+//   LeapDocumentEditor —— 改选中节点
+//   LeapDocumentWriter —— 整份替换
 //   LeapViewControl    —— 缩放 / 小地图 / 视角
+//   LeapNavigator      —— 按 id 选中/定位节点
+//   LeapIndexedEditor  —— 按 id 读写单个节点
+//   LeapCommandHost    —— 触发宿主命令（保存/打开/撤销/整理布局…）
 //   LeapEventSink 的宿主侧 —— 由 MainWindow 调 notify*() 转发给各插件
 class LeapHostBridge : public QObject,
                        public LeapHost,
                        public LeapDocumentEditor,
                        public LeapDocumentWriter,
-                       public LeapViewControl {
+                       public LeapViewControl,
+                       public LeapNavigator,
+                       public LeapIndexedEditor,
+                       public LeapCommandHost {
 public:
     // window：宿主主窗口（调用方传 MainWindow*，这里只当 QWidget* 用，
     //         免得为了一个对话框把整个 MainWindow.h 拉进来）。
@@ -93,6 +102,26 @@ public:
     void centerOnScenePoint(qreal x, qreal y) override;
     void fitToWindow() override;
 
+    // ---- LeapNavigator 实现 ----
+    QString selectedNodeId() const override;
+    bool selectNodeById(const QString& id) override;
+    bool revealNodeById(const QString& id) override;
+
+    // ---- LeapIndexedEditor 实现 ----
+    QString nodeTextById(const QString& id) const override;
+    bool setNodeTextById(const QString& id, const QString& text) override;
+    bool addChildById(const QString& id, const QString& text) override;
+    bool removeNodeById(const QString& id) override;
+    bool setNodeExpandedById(const QString& id, bool expanded) override;
+    bool nodeByIdExists(const QString& id) const override;
+
+    // ---- LeapCommandHost 实现 ----
+    bool triggerCommand(const QString& commandId) override;
+    bool undo() override;
+    bool redo() override;
+    bool canUndo() const override;
+    bool canRedo() const override;
+
     // ---- 事件广播（MainWindow 调用，转发给实现了 LeapEventSink 的插件）----
     // sinks 由 PluginManager 在加载完成后注入（这里不持有所有权）。
     void setEventSinks(const QList<LeapEventSink*>& sinks);
@@ -100,6 +129,10 @@ public:
     void notifySelectionChanged(bool hasSelection);
     void notifyThemeChanged(bool dark);
     void notifyDocumentLoaded(const QString& filePath);
+
+    // 命令执行落点：由 MainWindow 在 setupPlugins() 里注入。
+    // 回调参数是 commandId（"save"/"open"/"arrange"/...），返回是否已执行。
+    void setCommandHandler(std::function<bool(const QString&)> handler);
 
     // 侧边栏里某个插件的分组容器（首次登记按钮时懒创建）。
     // 返回组内那个网格布局，按钮追加到这个网格里。
@@ -121,6 +154,9 @@ private:
     // 重入保护：插件在通知回调里又改文档会再次触发通知，
     // 这里直接丢弃嵌套通知，避免死循环。
     bool m_notifying = false;
+    // 命令执行落点：把命令名转给 MainWindow 的同名槽。由 MainWindow 在
+    // setupPlugins() 里注入（桥接层不直接依赖 MainWindow.h）。
+    std::function<bool(const QString&)> m_commandHandler;
     QString m_currentPluginDir;
     // 当前插件的稳定 id（= dll 文件名，不含扩展名）。配置存储按它分段。
     QString m_currentPluginId;

@@ -40,14 +40,14 @@ static int countNodes(const QJsonObject& obj) {
 
 // 按保存时的规则反推节点 ID：根 "1"、子 "1.2"、概要 "1.s1"。
 // 与 serialize() 生成 children/summaries ID 的方式完全一致。
-static QString nodeIdFor(const MindMapNode* node) {
+QString MindMapIO::idForNode(const MindMapNode* node) {
     if (!node) return QString();
     const MindMapNode* parent = node->parentNode();
     if (!parent) return QStringLiteral("1");
     const int index = parent->childNodes().indexOf(const_cast<MindMapNode*>(node));
-    if (index >= 0) return nodeIdFor(parent) + "." + QString::number(index + 1);
+    if (index >= 0) return idForNode(parent) + "." + QString::number(index + 1);
     const int sIndex = parent->summaryNodes().indexOf(const_cast<MindMapNode*>(node));
-    if (sIndex >= 0) return nodeIdFor(parent) + ".s" + QString::number(sIndex + 1);
+    if (sIndex >= 0) return idForNode(parent) + ".s" + QString::number(sIndex + 1);
     return QString();
 }
 
@@ -64,6 +64,13 @@ static void collectNodeIds(MindMapNode* node, const QString& id,
     for (int i = 0; i < summaries.size(); ++i) {
         collectNodeIds(summaries[i], id + ".s" + QString::number(i + 1), map);
     }
+}
+
+QHash<QString, MindMapNode*> MindMapIO::nodeIdMap(MindMapNode* root) {
+    QHash<QString, MindMapNode*> map;
+    if (!root) return map;
+    collectNodeIds(root, QStringLiteral("1"), map);
+    return map;
 }
 
 
@@ -219,8 +226,8 @@ QJsonObject MindMapIO::serialize(MindMapNode* root, const QString& idPrefix) {
             const MindMapNode* to = rel->toNode();
             if (!from || !to) continue;
             QJsonObject relObj;
-            relObj["from"] = nodeIdFor(from);
-            relObj["to"] = nodeIdFor(to);
+            relObj["from"] = idForNode(from);
+            relObj["to"] = idForNode(to);
             relObj["arrowFrom"] = rel->arrowAtFrom();
             relObj["arrowTo"] = rel->arrowAtTo();
             if (!rel->label().isEmpty()) relObj["label"] = rel->label();

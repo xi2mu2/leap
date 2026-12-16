@@ -19,6 +19,7 @@
 #include <QColor>
 #include <QJsonObject>
 #include <QString>
+#include <QStringList>
 #include <QVariant>
 #include <QtPlugin>
 
@@ -49,6 +50,12 @@ class QWidget;
 // 导出器：往「文件 → 导出」子菜单里注册自己的格式。
 #define LEAP_EXPORTER_IID "com.xi2mu2.leap.exporter/1.0"
 #define LEAP_DOCUMENT_WRITER_IID "com.xi2mu2.leap.documentwriter/1.0"
+// 按节点 id 定位/选中节点（搜索、目录导航插件用）。
+#define LEAP_NAVIGATOR_IID "com.xi2mu2.leap.navigator/1.0"
+// 按节点 id 做单个节点的读写（比整份替换更细粒度）。
+#define LEAP_INDEXED_EDITOR_IID "com.xi2mu2.leap.indexededitor/1.0"
+// 触发宿主已有的命令（保存/打开/撤销/整理布局/导出等）。
+#define LEAP_COMMAND_HOST_IID "com.xi2mu2.leap.commandhost/1.0"
 
 // 接口版本：LeapHost / LeapPlugin 有不兼容改动时 +1。
 //
@@ -60,7 +67,9 @@ class QWidget;
 //    宿主接受 2 与 3（见 PluginManager::kMinSupportedApiVersion）。
 // 4：新增 LeapDocumentWriter（批量改写文档）。同样没有改动任何已有签名。
 //    宿主接受 2~4。
-#define LEAP_PLUGIN_API_VERSION 4
+// 5：新增 LeapNavigator / LeapIndexedEditor / LeapCommandHost 三个独立可选接口。
+//    宿主接受 2~5。
+#define LEAP_PLUGIN_API_VERSION 5
 
 // 工具栏按钮的外观描述。宿主统一用它创建 IconTextButton，插件不需要
 // 也不应该自己去构造 leap 的控件类。
@@ -302,6 +311,83 @@ public:
                                 QString* error) = 0;
 };
 
+// 按节点 id 定位与选中（API 5）。节点 id 与 documentToJson() 输出里的 "id"
+// 完全一致：根是 "1"，第 2 个孩子是 "1.2"，第 2 个概要节点是 "1.s2"。
+//
+// 注意 id 是**位置式**的：增删兄弟节点会让后面的 id 全部移位。
+// 所以不要把 id 长期缓存；每次搜索/刷新重新从 documentToJson() 取。
+class LeapNavigator {
+public:
+    virtual ~LeapNavigator() = default;
+
+    // 当前选中节点的 id；没有选中节点时返回空串。
+    // 多选时返回其中任意一个（具体是哪个不作保证，搜索/导航插件请避免依赖它）。
+    virtual QString selectedNodeId() const = 0;
+
+    // 按 id 选中节点（先取消其它选中），并滚动到视野内。
+    // 节点不存在返回 false，此时不改选中状态。
+    virtual bool selectNodeById(const QString& id) = 0;
+
+    // 只把视野移到该节点（不改选中）。节点不存在返回 false。
+    virtual bool revealNodeById(const QString& id) = 0;
+};
+
+// 按节点 id 做单个节点的读写（API 5）。
+//
+// 与 LeapDocumentEditor 的区别：后者只操作「当前选中的节点」，
+// 这个接口可以按 id 指定任意节点，适合「重命名第 3 个分支」「给所有叶子
+// 加同一个子节点」这类批量工具。全部走撤销栈。
+class LeapIndexedEditor {
+public:
+    virtual ~LeapIndexedEditor() = default;
+
+    // 按 id 读节点纯文本；节点不存在返回空串。
+    virtual QString nodeTextById(const QString& id) const = 0;
+
+    // 按 id 改节点纯文本（走撤销栈）。
+    virtual bool setNodeTextById(const QString& id, const QString& text) = 0;
+
+    // 按 id 给节点加一个子节点（走撤销栈）。
+    virtual bool addChildById(const QString& id, const QString& text) = 0;
+
+    // 按 id 删除节点（含子树；根节点会被拒绝）。返回是否成功。
+    virtual bool removeNodeById(const QString& id) = 0;
+
+    // 按 id 折叠/展开节点。成功返回 true（节点不存在返回 false）。
+    // 想查当前折叠状态，用 nodeTextById 之外的办法：重新读 documentToJson()
+    // 对应节点的 "expanded" 字段。
+    virtual bool setNodeExpandedById(const QString& id, bool expanded) = 0;
+
+    // 节点 id 是否存在。
+    virtual bool nodeByIdExists(const QString& id) const = 0;
+};
+
+// 触发宿主已有命令（API 5）。
+//
+// 适用范围：会弹对话框的命令（"save" 未保存时会弹另存为，"open" 会弹文件对话框）
+// 直接调用即可。返回值只表示命令名是否被识别并已派发；用户取消对话框不会
+// 反映为 false（命令是异步交互的，宿主不在调用处等待结果）。
+// 插件不要自己弹这些对话框，否则会绕开宿主的同步/备份/撤销栈保护。
+//
+// 注意：在 LeapEventSink 回调里调用这些命令会被宿主忽略（重入保护），
+// 请用 QTimer::singleShot(0, ...) 推迟一轮。
+class LeapCommandHost {
+public:
+    virtual ~LeapCommandHost() = default;
+
+    // 以下命令名与文件/工具栏菜单一致：
+    //   "new" / "open" / "save" / "saveAs" / "arrange" / "settings"
+    //   "showPluginSidebar" / "togglePluginSidebar"
+    // 未知命令返回 false。
+    virtual bool triggerCommand(const QString& commandId) = 0;
+
+    // 撤销/重做（走宿主撤销栈）。栈空时返回 false。
+    virtual bool undo() = 0;
+    virtual bool redo() = 0;
+    virtual bool canUndo() const = 0;
+    virtual bool canRedo() const = 0;
+};
+
 Q_DECLARE_INTERFACE(LeapPlugin, LEAP_PLUGIN_IID)
 Q_DECLARE_INTERFACE(LeapSettingsPageProvider, LEAP_SETTINGS_PAGE_IID)
 Q_DECLARE_INTERFACE(LeapEventSink, LEAP_EVENT_SINK_IID)
@@ -309,3 +395,6 @@ Q_DECLARE_INTERFACE(LeapDocumentEditor, LEAP_DOCUMENT_EDITOR_IID)
 Q_DECLARE_INTERFACE(LeapViewControl, LEAP_VIEW_CONTROL_IID)
 Q_DECLARE_INTERFACE(LeapExporter, LEAP_EXPORTER_IID)
 Q_DECLARE_INTERFACE(LeapDocumentWriter, LEAP_DOCUMENT_WRITER_IID)
+Q_DECLARE_INTERFACE(LeapNavigator, LEAP_NAVIGATOR_IID)
+Q_DECLARE_INTERFACE(LeapIndexedEditor, LEAP_INDEXED_EDITOR_IID)
+Q_DECLARE_INTERFACE(LeapCommandHost, LEAP_COMMAND_HOST_IID)

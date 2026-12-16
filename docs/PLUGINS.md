@@ -4,7 +4,7 @@ leap 支持用**原生 C++ 动态库（dll）**扩展界面与行为。插件可
 增加自己的入口，在「设置」里增加独立的一整页配置界面，往「文件 → 导出」里加导出格式，
 通过宿主接口读写当前文档（含整份文档的批量改写）、控制视图缩放与小地图，并在文档变化时收到通知。
 
-本版（API 版本 4）仍然保持克制：界面扩展点是固定几处，没有热加载、没有在线安装。
+本版（API 版本 5）仍然保持克制：界面扩展点是固定几处，没有热加载、没有在线安装。
 启用 / 关闭是有的，但一样要重启才生效——运行期卸载插件会让已注册的入口变成悬空指针，
 所以「重启」是刻意保留的唯一生效边界。装插件就是把文件夹拷到 `plugins/` 目录，**重启 leap 后生效**。
 
@@ -65,11 +65,14 @@ leap 的扩展点分成两类。
 | `LeapEventSink` | 文档变化 / 选中变化 / 主题切换 / 文档载入时收到回调 |
 | `LeapDocumentEditor` | 改选中节点（加同级、删节点、折叠展开） |
 | `LeapDocumentWriter` | 读整份文档、整份替换（批量生成 / 批量重命名），一次撤销可整体回退 |
+| `LeapNavigator` | 按节点 id 选中节点、滚动到视野内（搜索 / 目录导航用） |
+| `LeapIndexedEditor` | 按节点 id 读写单个节点（比整份替换更细粒度） |
+| `LeapCommandHost` | 触发宿主已有的命令（保存 / 打开 / 撤销 / 整理布局…），避免绕开宿主保护逻辑 |
 | `LeapViewControl` | 读改缩放百分比、读改小地图大小、居中、适应窗口 |
 
-这四者同样是独立接口，插件按需实现，互不依赖。
-**API 3 与 API 4 都没有改动 `LeapHost` / `LeapPlugin` / `LeapSettingsPageProvider` 的任何签名**，
-所以 API 2 的插件不用重新编译，宿主同时接受 `apiVersion` 为 2~4 的插件。
+这些同样是独立接口，插件按需实现，互不依赖。
+**API 3 / 4 / 5 都没有改动 `LeapHost` / `LeapPlugin` / `LeapSettingsPageProvider` 的任何签名**，
+所以 API 2 的插件不用重新编译，宿主同时接受 `apiVersion` 为 2~5 的插件。
 
 前两个接口都返回 `QAction*`，插件自己 `connect(action, &QAction::triggered, ...)` 处理点击。
 按钮会自动跟随明暗主题切换（文本与图标颜色由宿主刷新），不需要插件做任何事。
@@ -159,7 +162,7 @@ host->setPluginSetting("greeting", "早上好");
 
 ---
 
-## 3. 能力接口（API 3、4 新增）
+## 3. 能力接口（API 3、4、5 新增）
 
 这几个接口都是可选的，互不依赖，按需实现。
 
@@ -222,6 +225,53 @@ if (m_view) {
 小地图的可用范围是 **50%~200%**：基准尺寸 180×120，50% 只剩 90×60，
 再小就既看不清也点不到。完整示例见 `examples/minimap_scale/`。
 
+### 按节点 id 定位与读写（LeapNavigator / LeapIndexedEditor）
+
+节点 id 与 `documentToJson()` 输出里的 `"id"` 完全一致：根是 `"1"`，
+第 2 个孩子是 `"1.2"`，第 2 个概要节点是 `"1.s2"`。
+**id 是位置式**的：增删兄弟节点会让后面的 id 全部移位，所以不要长期缓存它，
+每次从 `documentToJson()` 重新取。
+
+```cpp
+auto* nav = dynamic_cast<LeapNavigator*>(host);
+if (nav) {
+    QString current = nav->selectedNodeId();       // 没有选中时为空串
+    nav->selectNodeById("1.2.1");                 // 选中并滚动到视野内
+    nav->revealNodeById("1.2.1");                 // 只滚动，不改选中
+}
+
+auto* ed = dynamic_cast<LeapIndexedEditor*>(host);
+if (ed) {
+    QString text = ed->nodeTextById("1.2.1");
+    ed->setNodeTextById("1.2.1", "新文本");        // 走撤销栈
+    ed->addChildById("1.2.1", "子节点");           // 走撤销栈
+    ed->setNodeExpandedById("1.2", false);
+    ed->removeNodeById("1.2.1");                  // 根节点会被拒绝
+    bool exists = ed->nodeByIdExists("1.2.1");
+}
+```
+
+节点不存在时所有方法都返回 `false`（不改任何状态）。
+
+### 触发宿主命令（LeapCommandHost）
+
+```cpp
+auto* cmd = dynamic_cast<LeapCommandHost*>(host);
+if (cmd) {
+    cmd->triggerCommand("save");                  // 未保存时会弹另存为
+    cmd->triggerCommand("open");                  // 会弹文件对话框
+    cmd->triggerCommand("arrange");               // 整理布局
+    cmd->triggerCommand("togglePluginSidebar");   // 开关插件侧边栏
+    if (cmd->canUndo()) cmd->undo();
+    if (cmd->canRedo()) cmd->redo();
+}
+```
+
+支持的命令名：`new` / `open` / `save` / `saveAs` / `arrange` / `settings` /
+`showPluginSidebar` / `togglePluginSidebar`。未知命令返回 `false`。
+**在 `LeapEventSink` 回调里调这些命令会被忽略**（重入保护），
+请用 `QTimer::singleShot(0, ...)` 推迟到通知结束之后。
+
 ---
 
 ## 4. 文档能力（本版范围）
@@ -231,6 +281,7 @@ if (m_view) {
 
 - **读取**：`hasSelectedNode()`、`selectedNodeText()`、`nodeCount()`、`documentToJson()`；
 - **写入（单个节点）**：`setSelectedNodeText()`、`addChildToSelected()`；
+- **按 id 读写单个节点**：`LeapIndexedEditor`（见上一节）；
 - **写入（整份文档）**：`LeapDocumentWriter::replaceDocument()`。
 
 单节点写入走的是宿主原有的命令行对象，因此**支持撤销 / 重做**，并且会自动重排布局。
@@ -332,7 +383,7 @@ private:
 ```json
 {
     "name": "我的插件",
-    "apiVersion": 4,
+    "apiVersion": 5,
     "version": "1.0.0",
     "author": "你的名字",
     "description": "一句话说明"
@@ -343,7 +394,7 @@ private:
 
 ### 接口版本
 
-`LEAP_PLUGIN_API_VERSION` 当前为 `4`，宿主接受 `apiVersion` 落在 **2~4** 的插件。
+`LEAP_PLUGIN_API_VERSION` 当前为 `5`，宿主接受 `apiVersion` 落在 **2~5** 的插件。
 
 版本 1 → 2：`LeapHost` 追加了 6 个颜色令牌和 2 个配置存取方法，并新增了
 `LeapSettingsPageProvider` 接口。
@@ -353,7 +404,10 @@ private:
 
 版本 3 → 4：同样**没有改动任何已有签名**，只新增了一个独立接口 `LeapDocumentWriter`。
 
-所以 API 2 / 3 的插件不需要重新编译，在 API 4 宿主上照常工作；它拿不到新能力而已。
+版本 4 → 5：同样**没有改动任何已有签名**，新增了 `LeapNavigator` /
+`LeapIndexedEditor` / `LeapCommandHost` 三个独立接口。
+
+所以 API 2 / 3 / 4 的插件不需要重新编译，在 API 5 宿主上照常工作；它拿不到新能力而已。
 
 版本 1 的插件会被拒绝加载：v1 的 `LeapHost` 比现在少 8 个虚函数，
 宿主没法分辨「旧插件 + 新宿主」的组合，调过去就是错位的虚表。

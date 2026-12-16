@@ -20,9 +20,12 @@
 #include <QMessageBox>
 #include <QSettings>
 #include <QShortcut>
+#include <QTimer>
 #include <QUndoStack>
 #include <QVBoxLayout>
 #include <QWidget>
+
+#include <utility>
 
 namespace {
 
@@ -238,10 +241,15 @@ bool LeapHostBridge::setSelectedNodeText(const QString& text) {
 
     // 走 EditTextCommand，才能获得撤销/重做与 relayout 语义；
     // 直接 setAllText() 会重建文本块，历史里查不到这一步。
+    //
+    // 注意：EditTextCommand 的第一次 redo() 会跳过内容应用（它假设调用方已经
+    // 把新内容写进节点，这是节点内部编辑结束时的真实时序）。所以这里必须先
+    // 把新文本写进节点，再 push 命令记录历史，否则文本根本不会变。
     const QStringList oldBlocks = textBlockHtml(node);
     const QStringList newBlocks = plainTextToBlocks(text);
 
     if (m_undoStack) {
+        node->setAllText(text);
         m_undoStack->push(new EditTextCommand(node, oldBlocks, newBlocks, true));
     } else {
         node->setAllText(text);
@@ -263,6 +271,7 @@ bool LeapHostBridge::addChildToSelected(const QString& text) {
         MindMapNode* created = selectedNodeOf(m_scene);
         if (created && created != node && !text.isEmpty()) {
             const QStringList oldBlocks = textBlockHtml(created);
+            created->setAllText(text);
             m_undoStack->push(new EditTextCommand(created, oldBlocks, plainTextToBlocks(text), false));
         }
         return true;
@@ -381,6 +390,7 @@ bool LeapHostBridge::addSiblingToSelected(const QString& text) {
     if (!text.isEmpty()) {
         if (MindMapNode* created = selectedNodeOf(m_scene)) {
             const QStringList oldBlocks = textBlockHtml(created);
+            created->setAllText(text);
             m_undoStack->push(new EditTextCommand(created, oldBlocks,
                                                   plainTextToBlocks(text), false));
         }
@@ -537,4 +547,188 @@ void LeapHostBridge::notifyDocumentLoaded(const QString& filePath) {
         if (sink) sink->onDocumentLoaded(filePath);
     }
     m_notifying = false;
+}
+
+void LeapHostBridge::setCommandHandler(std::function<bool(const QString&)> handler) {
+    m_commandHandler = std::move(handler);
+}
+
+// ---- LeapNavigator ----
+
+QString LeapHostBridge::selectedNodeId() const {
+    MindMapNode* node = selectedNodeOf(m_scene);
+    return node ? MindMapIO::idForNode(node) : QString();
+}
+
+bool LeapHostBridge::selectNodeById(const QString& id) {
+    if (!m_scene || id.isEmpty()) return false;
+    MindMapNode* root = rootOf(m_scene);
+    if (!root) return false;
+    const QHash<QString, MindMapNode*> map = MindMapIO::nodeIdMap(root);
+    MindMapNode* target = map.value(id, nullptr);
+    if (!target) return false;
+
+    // 先取消其它选中（含块内选中），再选中目标。
+    for (auto* item : m_scene->items()) {
+        if (auto* node = dynamic_cast<MindMapNode*>(item)) {
+            if (node != target && node->isNodeSelected()) {
+                node->setNodeSelected(false);
+                if (node->selectedBlock()) node->clearBlockSelectionAndUpdate();
+            }
+        }
+    }
+    if (MindMapNode* editing = MindMapNode::findEditingNode(m_scene)) {
+        if (editing != target) editing->finishEdit();
+    }
+    target->setNodeSelected(true);
+    if (m_view) {
+        m_view->ensureSceneRectContains();
+        m_view->ensureNodeVisible(target);
+        m_view->centerOn(target);
+    }
+    return true;
+}
+
+bool LeapHostBridge::revealNodeById(const QString& id) {
+    if (!m_scene || id.isEmpty()) return false;
+    MindMapNode* root = rootOf(m_scene);
+    if (!root) return false;
+    MindMapNode* target = MindMapIO::nodeIdMap(root).value(id, nullptr);
+    if (!target) return false;
+    if (m_view) {
+        m_view->ensureSceneRectContains();
+        m_view->ensureNodeVisible(target);
+        m_view->centerOn(target);
+    }
+    return true;
+}
+
+// ---- LeapIndexedEditor ----
+
+QString LeapHostBridge::nodeTextById(const QString& id) const {
+    if (!m_scene || id.isEmpty()) return QString();
+    MindMapNode* root = rootOf(m_scene);
+    if (!root) return QString();
+    MindMapNode* node = MindMapIO::nodeIdMap(root).value(id, nullptr);
+    return node ? node->allText() : QString();
+}
+
+bool LeapHostBridge::nodeByIdExists(const QString& id) const {
+    if (!m_scene || id.isEmpty()) return false;
+    MindMapNode* root = rootOf(m_scene);
+    if (!root) return false;
+    return MindMapIO::nodeIdMap(root).contains(id);
+}
+
+bool LeapHostBridge::setNodeTextById(const QString& id, const QString& text) {
+    if (!m_scene || id.isEmpty()) return false;
+    MindMapNode* root = rootOf(m_scene);
+    if (!root) return false;
+    MindMapNode* node = MindMapIO::nodeIdMap(root).value(id, nullptr);
+    if (!node) return false;
+    if (!m_undoStack) {
+        node->setAllText(text);
+        relayout(root);
+        if (m_scene) m_scene->update();
+        return true;
+    }
+    if (node->isEditing()) node->finishEdit();
+    const QStringList oldBlocks = textBlockHtml(node);
+    const QStringList newBlocks = plainTextToBlocks(text);
+    // EditTextCommand::redo() 的首次调用会跳过内容应用（因为它假设节点已经改好）。
+    // 所以先直接把新文本应用到节点上，再 push 命令记录历史。
+    node->setAllText(text);
+    m_undoStack->push(new EditTextCommand(node, oldBlocks, newBlocks, false));
+    return true;
+}
+
+bool LeapHostBridge::addChildById(const QString& id, const QString& text) {
+    if (!m_scene || id.isEmpty()) return false;
+    MindMapNode* root = rootOf(m_scene);
+    if (!root) return false;
+    MindMapNode* node = MindMapIO::nodeIdMap(root).value(id, nullptr);
+    if (!node) return false;
+    if (node->isEditing()) node->finishEdit();
+    if (!m_undoStack) {
+        auto* child = new MindMapNode(text, node);
+        m_scene->addItem(child);
+        relayout(root);
+        return true;
+    }
+    m_undoStack->push(new AddChildCommand(node, m_scene));
+    if (!text.isEmpty()) {
+        if (MindMapNode* created = selectedNodeOf(m_scene)) {
+            if (created != node) {
+                const QStringList oldBlocks = textBlockHtml(created);
+                created->setAllText(text);
+                m_undoStack->push(new EditTextCommand(created, oldBlocks,
+                                                      plainTextToBlocks(text), false));
+            }
+        }
+    }
+    return true;
+}
+
+bool LeapHostBridge::removeNodeById(const QString& id) {
+    if (!m_scene || id.isEmpty()) return false;
+    MindMapNode* root = rootOf(m_scene);
+    if (!root) return false;
+    MindMapNode* node = MindMapIO::nodeIdMap(root).value(id, nullptr);
+    if (!node) return false;
+    // 根节点删掉就整个文档没了，拒绝（与 removeSelectedNode 一致）。
+    if (!node->parentNode()) return false;
+    if (node->isEditing()) node->finishEdit();
+    if (m_undoStack) {
+        m_undoStack->push(new RemoveNodeCommand(node, m_scene));
+    } else {
+        node->parentNode()->removeChild(node);
+        detachSubtreeFromScene(node, m_scene);
+        delete node;
+        relayout(root);
+    }
+    return true;
+}
+
+bool LeapHostBridge::setNodeExpandedById(const QString& id, bool expanded) {
+    if (!m_scene || id.isEmpty()) return false;
+    MindMapNode* root = rootOf(m_scene);
+    if (!root) return false;
+    MindMapNode* node = MindMapIO::nodeIdMap(root).value(id, nullptr);
+    if (!node) return false;
+    if (m_undoStack) {
+        m_undoStack->push(new ToggleExpandCommand(node, expanded));
+    } else {
+        node->setExpanded(expanded);
+    }
+    return true;
+}
+
+// ---- LeapCommandHost ----
+// 重入保护：在事件通知（m_notifying=true）里调命令会被忽略，
+// 插件应 QTimer::singleShot(0, ...) 推迟到通知结束之后。
+
+bool LeapHostBridge::triggerCommand(const QString& commandId) {
+    if (m_notifying) return false;
+    if (!m_commandHandler || commandId.isEmpty()) return false;
+    return m_commandHandler(commandId);
+}
+
+bool LeapHostBridge::undo() {
+    if (m_notifying || !m_undoStack || !m_undoStack->canUndo()) return false;
+    m_undoStack->undo();
+    return true;
+}
+
+bool LeapHostBridge::redo() {
+    if (m_notifying || !m_undoStack || !m_undoStack->canRedo()) return false;
+    m_undoStack->redo();
+    return true;
+}
+
+bool LeapHostBridge::canUndo() const {
+    return m_undoStack && m_undoStack->canUndo();
+}
+
+bool LeapHostBridge::canRedo() const {
+    return m_undoStack && m_undoStack->canRedo();
 }
