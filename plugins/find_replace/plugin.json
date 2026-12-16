@@ -1,0 +1,7 @@
+{
+  "name": "查找替换",
+  "apiVersion": 5,
+  "version": "1.0.0",
+  "author": "leap",
+  "description": "在整份导图中查找文本并保留富文本格式替换，支持 Ctrl+F。"
+}
