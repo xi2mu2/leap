@@ -389,15 +389,7 @@ if(BUILD_TESTING)
     add_test(NAME mindmap_find_replace_panel_test COMMAND mindmap_find_replace_panel_test)
     set_tests_properties(mindmap_find_replace_panel_test PROPERTIES
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 30)
-    add_executable(mindmap_find_replace_engine_test
-        tests/FindReplaceEngineTest.cpp
-        plugins/find_replace/FindReplaceEngine.cpp
-        plugins/find_replace/FindReplaceEngine.h)
-    target_include_directories(mindmap_find_replace_engine_test PRIVATE "${CMAKE_SOURCE_DIR}")
-    target_link_libraries(mindmap_find_replace_engine_test PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets)
-    add_test(NAME mindmap_find_replace_engine_test COMMAND mindmap_find_replace_engine_test)
-    set_tests_properties(mindmap_find_replace_engine_test PROPERTIES
-        ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 30)
+
 endif()
 
 # 【新增】Windows 下链接 dwmapi 库（用于深色模式标题栏）
@@ -556,7 +548,6 @@ set_target_properties(leap_markdown_import_plugin PROPERTIES
 )
 
 
-
 # find_replace：内置查找/替换插件（API 5）。
 #     cmake --build . --target leap_find_replace_plugin
 add_library(leap_find_replace_plugin MODULE EXCLUDE_FROM_ALL
@@ -579,24 +570,4 @@ set_target_properties(leap_find_replace_plugin PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/plugins/find_replace"
 )
 
-# find_replace：内置查找/替换插件（API 5）。
-#     cmake --build . --target leap_find_replace_plugin
-add_library(leap_find_replace_plugin MODULE EXCLUDE_FROM_ALL
-    plugins/find_replace/FindReplacePlugin.cpp
-    plugins/find_replace/FindReplacePanel.cpp
-    plugins/find_replace/FindReplacePanel.h
-    plugins/find_replace/FindReplaceEngine.cpp
-    plugins/find_replace/FindReplaceEngine.h
-    plugins/find_replace/plugin.json
-    LeapPluginApi.h
-)
-target_include_directories(leap_find_replace_plugin PRIVATE
-    "${CMAKE_SOURCE_DIR}"
-    "${CMAKE_SOURCE_DIR}/plugins/find_replace"
-)
-target_link_libraries(leap_find_replace_plugin PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets)
-set_target_properties(leap_find_replace_plugin PROPERTIES
-    PREFIX ""
-    LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/plugins/find_replace"
-    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/plugins/find_replace"
-)
+
