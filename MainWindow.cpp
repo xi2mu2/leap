@@ -3070,9 +3070,6 @@ void MainWindow::applyTheme(bool dark) {
 
     // 2. 主窗口自绘标题栏、命令栏、状态栏、菜单和按钮
     updateWindowChrome(dark);
-    // 系统标题栏模式下也同步原生标题栏的明暗（此前该调用已在重构中丢失，
-    // 导致系统标题栏不随主题切换）。
-    setWindowsTitleBarDark(dark);
     // 侧边栏与画布同处一层，滚动条与背景各自套一份同样的样式，
     // 否则深色模式下侧边栏会是一条亮色竖条。
     applyPluginSidebarTheme(dark);
