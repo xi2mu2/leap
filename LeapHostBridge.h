@@ -84,6 +84,10 @@ public:
     // id 用于插件配置的键分段，必须是稳定标识（宿主传 dll 的文件名）。
     void setCurrentPlugin(const QString& dir, const QString& id, const QString& displayName);
 
+    // 画布切换/运行时重建后，由 MainWindow 更新桥当前操作的场景、撤销栈与视图。
+    // 只替换内部指针，不修改插件接口（LeapPluginApi.h）的任何签名与 vtable。
+    void setCurrentCanvas(QGraphicsScene* scene, QUndoStack* undoStack, MindMapView* view);
+
     // ---- LeapDocumentEditor 实现 ----
     bool addSiblingToSelected(const QString& text) override;
     bool removeSelectedNode() override;

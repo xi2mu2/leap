@@ -359,8 +359,30 @@ bool CanvasWorkspace::canvasHasUnsavedChanges(const QString& id) const {
     return rt && rt->stack && !rt->stack->isClean();
 }
 
+bool CanvasWorkspace::hasAnyUnsavedCanvasChanges() const {
+    for (Runtime* rt : m_runtimes) {
+        if (rt && rt->stack && !rt->stack->isClean()) return true;
+    }
+    return false;
+}
+
+void CanvasWorkspace::markAllLoadedCanvasesClean() {
+    for (Runtime* rt : m_runtimes) {
+        if (rt && rt->stack) rt->stack->setClean();
+    }
+}
+
 int CanvasWorkspace::loadedCanvasCount() const {
     return m_runtimes.size();
+}
+
+QVector<MindMapView*> CanvasWorkspace::loadedViews() const {
+    QVector<MindMapView*> views;
+    views.reserve(m_runtimes.size());
+    for (Runtime* rt : m_runtimes) {
+        if (rt && rt->view) views.append(rt->view);
+    }
+    return views;
 }
 
 QGraphicsScene* CanvasWorkspace::currentScene() const {

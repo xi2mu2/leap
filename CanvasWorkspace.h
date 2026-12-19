@@ -41,7 +41,15 @@ public:
 
     // 已加载且撤销栈不 clean 时为 true；未加载的画布为 false。
     bool canvasHasUnsavedChanges(const QString& id) const;
+    // 任一已加载画布有未保存修改时为 true；未加载画布不算（其内容仍以文档 JSON 为准）。
+    bool hasAnyUnsavedCanvasChanges() const;
     int loadedCanvasCount() const;
+    // 所有已加载视图（含隐藏画布）。供主题切换等文档级刷新遍历，不改变当前画布。
+    QVector<MindMapView*> loadedViews() const;
+
+    // 将所有已加载画布的撤销栈标记为 clean（保存成功后调用）。未加载画布不受影响；
+    // 每个真正发生状态变化的栈会如常触发 canvasModifiedChanged。
+    void markAllLoadedCanvasesClean();
 
     QGraphicsScene* currentScene() const;
     MindMapView* currentView() const;

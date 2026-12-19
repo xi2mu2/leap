@@ -16,6 +16,8 @@ bool UiColors::s_isDark = false;
 #include "MindMapNode.h"
 #include "MindMapBlock.h"
 #include "MindMapIO.h"
+#include "MindMapDocument.h"
+#include "CanvasWorkspace.h"
 #include "PerformanceMetrics.h"
 #include "MindMapImageItem.h"
 #include "MindMapFormulaDialog.h"
@@ -202,7 +204,7 @@ static QRectF subtreeSceneRect(MindMapNode* node) {
 }
 
 MainWindow::MainWindow(QWidget* parent)
-    : QWidget(parent), m_undoStack(new QUndoStack(this)) {
+    : QWidget(parent) {
 
     // 只有用户主动关闭系统标题栏时才启用 QWindowKit。默认保留系统标题栏，
     // 避免不熟悉自绘标题栏的用户失去系统原生的拖动、吸附和多显示器行为。
@@ -211,24 +213,40 @@ MainWindow::MainWindow(QWidget* parent)
         m_windowAgent->setup(this);
     }
 
-    MindMapNode::setUndoStack(m_undoStack);
-
-    m_scene = new QGraphicsScene(this);
-    // 使用空间索引降低大图视口绘制和命中查询的成本。
-    m_scene->setItemIndexMethod(QGraphicsScene::BspTreeIndex);
-    m_scene->setSceneRect(-2000, -2000, 4000, 4000);
-
-    m_view = new MindMapView(m_scene, this);
-    connect(m_view, &MindMapView::saveRequested, this, &MainWindow::onSave);
-    connect(m_view, &MindMapView::openRequested, this, &MainWindow::onOpen);
-    connect(m_view, &MindMapView::newRequested, this, &MainWindow::onNew);
+    // 向导控制器要在视图创建前存在：每个画布视图创建时都要接一次向导信号。
     m_newUserGuide = new NewUserGuideController(this, this);
-    connect(m_view, &MindMapView::guideNodeSelected, m_newUserGuide, &NewUserGuideController::nodeSelected);
-    connect(m_view, &MindMapView::guideChildCreated, m_newUserGuide, &NewUserGuideController::childCreated);
-    connect(m_view, &MindMapView::guideSiblingCreated, m_newUserGuide, &NewUserGuideController::siblingCreated);
-    connect(m_view, &MindMapView::guideEditingStarted, m_newUserGuide, &NewUserGuideController::editingStarted);
-    connect(m_view, &MindMapView::guideEditingExitedByKey, m_newUserGuide, &NewUserGuideController::editingExitedByKey);
-    connect(m_view, &MindMapView::guideViewportDragged, m_newUserGuide, &NewUserGuideController::viewportDragged);
+
+    // 文档与每画布运行时先于工具栏建立：setupToolbar() 需要当前画布视图存在，
+    // 而撤销/重做按钮和快捷键都在 setupToolbar() 里创建，然后由 bindCurrentCanvas()
+    // 绑定到当前撤销栈。初始文档与旧 onNew() 一样是带默认节点树的未命名文档。
+    m_document = new MindMapDocument(MindMapDocument::createNew());
+    m_workspace = new CanvasWorkspace(this);
+    connect(m_workspace, &CanvasWorkspace::viewCreated, this, &MainWindow::onCanvasViewCreated);
+    connect(m_workspace, &CanvasWorkspace::currentCanvasChanged, this, [this](const QString&) {
+        // 旧绑定 id 与文档/工作区新当前 id 不同 = 真正的画布切换（不是重复绑定）。
+        const bool canvasChanged = (m_boundCanvasId != m_document->currentCanvasId());
+        // 新视图的默认根选中会经 nodeSelectionChanged（零延时合并）单独通知插件，
+        // 这里就不重复发一次 selectionChanged。
+        const bool newView = m_newCanvasViewJustCreated;
+        m_newCanvasViewJustCreated = false;
+        bindCurrentCanvas();
+        // 画布切换属于"当前文档内容范围变了"：通知插件重新读取当前画布，但不伪装成
+        // 打开文件（不发 documentLoaded）。文档替换由 replaceDocument() 抑制，等调用方
+        // 明确发 documentLoaded 或导入通知。
+        if (canvasChanged && !m_replacingDocument && m_pluginHost) {
+            m_pluginHost->notifyDocumentChanged();
+            if (!newView) {
+                m_pluginHost->notifySelectionChanged(m_view && m_view->selectedNodeCount() > 0);
+            }
+        }
+    });
+    connect(m_workspace, &CanvasWorkspace::canvasModifiedChanged, this, [this](const QString&, bool) {
+        // 任一已加载画布 clean 状态变化都要刷新文档级脏点/标题。
+        updateTitle();
+    });
+    // setDocument() 会同步创建初始视图并发 viewCreated/currentCanvasChanged；
+    // 连接必须在这之前完成（见上）。
+    m_workspace->setDocument(m_document);
 
     // ========== 主布局：垂直排列，零边距 ==========
     QVBoxLayout* mainLayout = new QVBoxLayout(this);
@@ -247,7 +265,7 @@ MainWindow::MainWindow(QWidget* parent)
         contentRow->setContentsMargins(0, 0, 0, 0);
         contentRow->setSpacing(0);
         contentRow->addWidget(m_pluginSidebar);
-        contentRow->addWidget(m_view, 1);
+        contentRow->addWidget(m_workspace, 1);
         mainLayout->addLayout(contentRow, 1);
     }
     setupStatusBar();
@@ -281,9 +299,14 @@ MainWindow::MainWindow(QWidget* parent)
     } else {
         resize(1400, 900);
     }
-    onNew();
-    m_view->updateInsertImageButtonState();
-    m_view->setFocus();
+    // 初始文档与工作区已在 setupToolbar() 之前创建并绑定了首个视图；
+    // 这里不再调用 onNew()（那会再弹一次默认文档或触发保存询问），只把
+    // 工具栏创建后才存在的按钮/桥接状态重新绑定一次。
+    bindCurrentCanvas();
+    if (m_view) {
+        m_view->updateInsertImageButtonState();
+        m_view->setFocus();
+    }
 
     // 【优化】初始化响应式工具栏
     setupResponsiveToolbar();
@@ -328,7 +351,7 @@ MainWindow::MainWindow(QWidget* parent)
         });
     }
 
-    connect(m_view, &MindMapView::zoomChanged, this, &MainWindow::updateZoomLabel);
+    // 每个视图创建时都会接 zoomChanged（onCanvasViewCreated），这里不再单独连接初始视图。
 
     // 【优化】定时检测编辑状态，切换编辑按钮显示
     m_autoBackupTimer = new QTimer(this);
@@ -411,15 +434,16 @@ void MainWindow::setupToolbar() {
     m_redoBtn->setToolTip(QStringLiteral("恢复 (Ctrl+Y)"));
     m_undoBtn->setEnabled(false);
     m_redoBtn->setEnabled(false);
-    connect(m_undoStack, &QUndoStack::canUndoChanged, m_undoBtn, &QToolButton::setEnabled);
-    connect(m_undoStack, &QUndoStack::canRedoChanged, m_redoBtn, &QToolButton::setEnabled);
+    // 撤销/重做按钮与快捷键始终作用于"当前画布"的撤销栈。真正的栈连接在
+    // bindCurrentCanvas() 里建立/断开，这里只留长生命周期分发器，避免切换画布后
+    // 旧栈的 canUndoChanged/enabled 状态残留。
     connect(m_undoBtn, &QToolButton::clicked, this, [this]() {
-        m_undoStack->undo();
-        m_view->setFocus();
+        if (m_undoStack) m_undoStack->undo();
+        if (m_view) m_view->setFocus();
     });
     connect(m_redoBtn, &QToolButton::clicked, this, [this]() {
-        m_undoStack->redo();
-        m_view->setFocus();
+        if (m_undoStack) m_undoStack->redo();
+        if (m_view) m_view->setFocus();
     });
 
     auto* undoShortcut = new QShortcut(QKeySequence(QStringLiteral("Ctrl+Z")), this);
@@ -449,7 +473,8 @@ void MainWindow::setupToolbar() {
 
     QPushButton* hiddenImgBtn = new QPushButton(this);
     hiddenImgBtn->hide();
-    m_view->setInsertImageButton(hiddenImgBtn);
+    m_insertImageButton = hiddenImgBtn;
+    if (m_view) m_view->setInsertImageButton(hiddenImgBtn);
 
     connect(insertImgBtn, &QToolButton::clicked, this, &MainWindow::onInsertImage);
     connect(m_formulaBtn, &QToolButton::clicked, this, &MainWindow::onInsertFormula);
@@ -475,7 +500,7 @@ void MainWindow::setupToolbar() {
     m_toolbarLayout->addWidget(m_addChildBtn);
     m_toolbarLayout->addWidget(m_addSummaryBtn);
     m_toolbarLayout->addWidget(m_addLinkBtn);
-    connect(m_view, &MindMapView::nodeSelectionChanged, this, &MainWindow::updateAddLinkButtonState);
+    // nodeSelectionChanged 在每个视图创建时按 viewCreated 连接（onCanvasViewCreated）。
     updateAddLinkButtonState();
 
     m_toolbarLayout->addStretch(1);
@@ -584,14 +609,15 @@ void MainWindow::setupStatusBar() {
     m_zoomInBtn->setFixedSize(24, 24);
     layout->addWidget(m_zoomInBtn);
 
-    connect(m_undoStack, &QUndoStack::cleanChanged, this, [this](bool) {
-        updateDocumentStatus();
-    });
+    // 文档脏状态由 bindCurrentCanvas() 里对当前 stack 的 cleanChanged 与
+    // workspace 的 canvasModifiedChanged 统一刷新，这里不再连旧栈。
     connect(m_zoomOutBtn, &QToolButton::clicked, this, [this]() {
+        if (!m_view) return;
         m_view->setZoomPercent(m_view->zoomPercent() - 10);
         m_view->setFocus();
     });
     connect(m_zoomInBtn, &QToolButton::clicked, this, [this]() {
+        if (!m_view) return;
         m_view->setZoomPercent(m_view->zoomPercent() + 10);
         m_view->setFocus();
     });
@@ -599,16 +625,16 @@ void MainWindow::setupStatusBar() {
 }
 
 void MainWindow::updateDocumentStatus() {
-    if (!m_statusFileLabel || !m_view) return;
+    if (!m_statusFileLabel) return;
 
-    const QString path = m_view->currentFilePath();
+    // 任务 4 之前这里仍显示文档路径（文档级，不再取单视图的 currentFilePath）。
+    const QString path = m_document ? m_document->filePath() : QString();
     const QString display = path.isEmpty() ? QStringLiteral("未命名") : QFileInfo(path).fileName();
     m_statusFileLabel->setText(m_statusFileLabel->fontMetrics().elidedText(display, Qt::ElideMiddle, 220));
     m_statusFileLabel->setToolTip(path.isEmpty() ? display : QDir::toNativeSeparators(path));
 
-    const bool clean = m_undoStack && m_undoStack->isClean();
     if (m_toolbarDirtyDot) {
-        m_toolbarDirtyDot->setVisible(!clean);
+        m_toolbarDirtyDot->setVisible(documentIsModified());
     }
 }
 
@@ -861,34 +887,16 @@ void MainWindow::setupPlugins() {
     m_pluginHost->setEventSinks(m_pluginManager->eventSinks());
     appendPluginExporters();
 
-    // 事件源接线：撤销栈变化 = 文档变了；场景选中变化 = 选中变了。
-    // 注意 QGraphicsScene::selectionChanged 之前没有人连，插件是第一个使用者。
-    if (m_undoStack) {
-        connect(m_undoStack, &QUndoStack::indexChanged, this, [this](int) {
-            if (m_pluginHost) m_pluginHost->notifyDocumentChanged();
-        });
-    }
-    // 节点选中状态变化：MindMapNode 用的是自定义 m_isSelected，不走
-    // QGraphicsItem::setSelected，因此 QGraphicsScene::selectionChanged 不会触发；
-    // 真正的通知信号是 MindMapView::nodeSelectionChanged（零延时合并防抖）。
-    if (m_view) {
-        connect(m_view, &MindMapView::nodeSelectionChanged, this, [this]() {
-            if (!m_pluginHost || !m_view) return;
-            m_pluginHost->notifySelectionChanged(m_view->selectedNodeCount() > 0);
-        });
-    }
-    if (m_scene) {
-        connect(m_scene, &QGraphicsScene::selectionChanged, this, [this]() {
-            if (!m_pluginHost) return;
-            bool hasSelection = false;
-            for (auto* item : m_scene->items()) {
-                if (auto* node = dynamic_cast<MindMapNode*>(item)) {
-                    if (node->isNodeSelected()) { hasSelection = true; break; }
-                }
-            }
-            m_pluginHost->notifySelectionChanged(hasSelection);
-        });
-    }
+    // 桥接层在构造时缓存的指针可能已经落后（构造早于首个视图、或画布已切换）；
+    // 统一以当前画布重新同步一次。
+    m_pluginHost->setCurrentCanvas(m_scene, m_undoStack, m_view);
+
+    // 事件源接线说明：
+    // - 撤销栈 indexChanged / 视图 nodeSelectionChanged / 场景 selectionChanged 都按
+    //   画布视图创建（onCanvasViewCreated）逐个连接，而不是只连初始对象。
+    // - 切换画布本身不发 documentLoaded，只由 currentCanvasChanged 发送 documentChanged
+    //   与 selectionChanged（见构造函数里的 currentCanvasChanged 连接）。
+    // - 初始文档在这里之前已经创建，其视图的事件连接已在 onCanvasViewCreated 中完成。
 
     // 插件分组是加载时才建出来的，applyTheme() 早就跑过了，
     // 这里补一次侧边栏配色，否则浅色模式下分组标题会是默认黑、深色下偏暗。
@@ -910,6 +918,175 @@ void MainWindow::setupPlugins() {
     setPluginSidebarVisible(visible);
 }
 
+// 每个画布视图首次创建时接线：文件快捷键、新手指引、缩放、选中按钮、插件事件。
+// CanvasWorkspace::viewCreated 在视图成为当前画布之后同步触发，但 MainWindow 的
+// m_scene/m_view/m_undoStack 要到随后的 currentCanvasChanged 才刷新，所以这里只
+// 连接信号，不读取 m_scene/m_view 的旧值。
+void MainWindow::onCanvasViewCreated(MindMapView* view) {
+    if (!view) return;
+
+    // 标记本次切换带来了全新视图；紧随其后的 currentCanvasChanged 会消费并清零。
+    m_newCanvasViewJustCreated = true;
+
+    connect(view, &MindMapView::saveRequested, this, &MainWindow::onSave);
+    connect(view, &MindMapView::openRequested, this, &MainWindow::onOpen);
+    connect(view, &MindMapView::newRequested, this, &MainWindow::onNew);
+
+    if (m_newUserGuide) {
+        connect(view, &MindMapView::guideNodeSelected, m_newUserGuide, &NewUserGuideController::nodeSelected);
+        connect(view, &MindMapView::guideChildCreated, m_newUserGuide, &NewUserGuideController::childCreated);
+        connect(view, &MindMapView::guideSiblingCreated, m_newUserGuide, &NewUserGuideController::siblingCreated);
+        connect(view, &MindMapView::guideEditingStarted, m_newUserGuide, &NewUserGuideController::editingStarted);
+        connect(view, &MindMapView::guideEditingExitedByKey, m_newUserGuide, &NewUserGuideController::editingExitedByKey);
+        connect(view, &MindMapView::guideViewportDragged, m_newUserGuide, &NewUserGuideController::viewportDragged);
+    }
+
+    // 缩放/按钮/插件通知都只跟随当前画布；隐藏画布的信号即使到达也不能改当前 UI。
+    connect(view, &MindMapView::zoomChanged, this, [this, view]() {
+        if (view == m_view) updateZoomLabel();
+    });
+    connect(view, &MindMapView::nodeSelectionChanged, this, [this, view]() {
+        if (view == m_view) updateAddLinkButtonState();
+    });
+
+    // 只有当前画布的选中变化才通知插件；隐藏画布的选中不算当前文档的选中。
+    connect(view, &MindMapView::nodeSelectionChanged, this, [this, view]() {
+        if (!m_pluginHost || view != m_view) return;
+        m_pluginHost->notifySelectionChanged(view->selectedNodeCount() > 0);
+    });
+
+    if (m_insertImageButton) view->setInsertImageButton(m_insertImageButton);
+
+    // 插件文档变化：每条撤销栈在视图创建时连接一次，只有它是当前栈时才转发。
+    if (QUndoStack* stack = m_workspace ? m_workspace->currentUndoStack() : nullptr) {
+        connect(stack, &QUndoStack::indexChanged, this, [this, stack](int) {
+            if (!m_pluginHost || stack != m_undoStack) return;
+            m_pluginHost->notifyDocumentChanged();
+        });
+    }
+
+    // Qt 原生场景选中（如关系线选中）同样只对当前画布转发。不捕获视图指针：
+    // 场景销毁过程中仍可能发 selectionChanged，视图可能先于场景被删除。
+    if (QGraphicsScene* scene = view->scene()) {
+        connect(scene, &QGraphicsScene::selectionChanged, this, [this, scene]() {
+            if (!m_pluginHost || scene != m_scene) return;
+            bool hasSelection = false;
+            for (auto* item : scene->items()) {
+                if (auto* node = dynamic_cast<MindMapNode*>(item)) {
+                    if (node->isNodeSelected()) { hasSelection = true; break; }
+                }
+            }
+            if (!hasSelection && m_view) hasSelection = m_view->selectedNodeCount() > 0;
+            m_pluginHost->notifySelectionChanged(hasSelection);
+        });
+    }
+
+    // 首次载入一张画布时，与旧的“新建/打开”一致：默认选中根节点，工具按钮和
+    // 新手指引有落点。已在运行的视图只在首次创建时走这里，之后切换保留各自的选中。
+    if (QGraphicsScene* scene = view->scene()) {
+        for (auto* item : scene->items()) {
+            if (auto* node = dynamic_cast<MindMapNode*>(item)) {
+                if (!node->parentNode()) { node->setNodeSelected(true); break; }
+            }
+        }
+    }
+
+    // 新视图默认是浅色画布样式；按当前主题补一遍，之后主题切换会走 applyTheme()。
+    applyCanvasViewTheme(view, UiColors::isDarkMode());
+}
+
+// 当前画布指针的同步中心：所有 m_scene/m_view/m_undoStack 的读取都依赖这里。
+// 运行时对象的生命周期完全由 CanvasWorkspace 管理，这里只持有借用指针。
+void MainWindow::bindCurrentCanvas() {
+    if (!m_workspace) return;
+
+    m_scene = m_workspace->currentScene();
+    m_view = m_workspace->currentView();
+    m_undoStack = m_workspace->currentUndoStack();
+
+    // 节点命令通过静态撤销栈找到当前画布；无当前画布时必须清空，不能保留悬空栈。
+    MindMapNode::setUndoStack(m_undoStack);
+
+    // 撤销/重做按钮的 enabled 状态只跟随当前栈，换栈时先断开旧栈的连接。
+    if (m_undoCanUndoConnection) {
+        QObject::disconnect(m_undoCanUndoConnection);
+        m_undoCanUndoConnection = QMetaObject::Connection();
+    }
+    if (m_undoCanRedoConnection) {
+        QObject::disconnect(m_undoCanRedoConnection);
+        m_undoCanRedoConnection = QMetaObject::Connection();
+    }
+    if (m_undoBtn && m_undoStack) {
+        m_undoCanUndoConnection = connect(m_undoStack, &QUndoStack::canUndoChanged,
+                                          m_undoBtn, &QToolButton::setEnabled);
+    }
+    if (m_redoBtn && m_undoStack) {
+        m_undoCanRedoConnection = connect(m_undoStack, &QUndoStack::canRedoChanged,
+                                          m_redoBtn, &QToolButton::setEnabled);
+    }
+    if (m_undoBtn) m_undoBtn->setEnabled(m_undoStack && m_undoStack->canUndo());
+    if (m_redoBtn) m_redoBtn->setEnabled(m_undoStack && m_undoStack->canRedo());
+
+    if (m_view) {
+        if (m_insertImageButton) m_view->setInsertImageButton(m_insertImageButton);
+        m_view->setCurrentFilePath(m_document ? m_document->filePath() : QString());
+        // 隐藏期间画布内容可能被插件或其他入口改过选中；切回时同步隐藏图片按钮状态。
+        m_view->updateInsertImageButtonState();
+    }
+
+    if (m_pluginHost) m_pluginHost->setCurrentCanvas(m_scene, m_undoStack, m_view);
+
+    updateZoomLabel();
+    updateAddLinkButtonState();
+    updateFloatingEditToolbar();
+
+    // 记录绑定时的当前画布 id；currentCanvasChanged 用它判断是否真的切换。
+    m_boundCanvasId = m_document ? m_document->currentCanvasId() : QString();
+    updateTitle();
+}
+
+bool MainWindow::documentIsModified() const {
+    if (m_document && m_document->isDirty()) return true;
+    return m_workspace && m_workspace->hasAnyUnsavedCanvasChanges();
+}
+
+bool MainWindow::syncLoadedCanvasesAndDocument() {
+    if (!m_workspace || !m_document) return false;
+    return m_workspace->syncLoadedCanvases();
+}
+
+// 新建/打开/导入共用的文档替换入口：释放旧运行时，接管新文档，重新绑定当前画布。
+// 调用方负责已经完成保存询问，并在成功后按来源发送插件的 documentLoaded 通知。
+void MainWindow::replaceDocument(MindMapDocument* newDoc) {
+    if (!newDoc || !m_workspace) {
+        delete newDoc;
+        return;
+    }
+
+    m_replacingDocument = true;
+    // 先解除本窗口和插件桥对旧画布指针的引用：释放运行时会逐个删除视图/场景/撤销栈，
+    // 期间若还有 selectionChanged 等信号到达，回调看到的是空指针而不是悬空对象。
+    m_scene = nullptr;
+    m_view = nullptr;
+    m_undoStack = nullptr;
+    if (m_pluginHost) m_pluginHost->setCurrentCanvas(nullptr, nullptr, nullptr);
+    // setDocument(nullptr) 会释放全部运行时并把工作区的文档指针置空，之后再删旧文档，
+    // 不会出现工作区仍指向已删除文档的过渡窗口。
+    m_workspace->setDocument(nullptr);
+    MindMapNode::setUndoStack(nullptr);
+
+    delete m_document;
+    m_document = newDoc;
+
+    // setDocument 同步创建初始画布并发出 viewCreated/currentCanvasChanged；
+    // 连接已在构造函数中完成，currentCanvasChanged 会调用 bindCurrentCanvas()。
+    m_workspace->setDocument(m_document);
+    m_replacingDocument = false;
+
+    bindCurrentCanvas();
+    updateTitle();
+}
+
 MainWindow::~MainWindow() {
     // 记住侧边栏开关状态，下次启动恢复。
     {
@@ -923,6 +1100,17 @@ MainWindow::~MainWindow() {
         delete m_pluginManager;
         m_pluginManager = nullptr;
     }
+    // 工作区持有文档画布的运行时对象，先解除窗口持有的画布指针，再释放运行时，
+    // 最后销毁文档。工作区本身是子对象，会在窗口析构的后续阶段自动删除。
+    if (m_workspace) {
+        m_scene = nullptr;
+        m_view = nullptr;
+        m_undoStack = nullptr;
+        if (m_pluginHost) m_pluginHost->setCurrentCanvas(nullptr, nullptr, nullptr);
+        m_workspace->setDocument(nullptr);
+    }
+    delete m_document;
+    m_document = nullptr;
 }
 
 // 【新增】更新编辑按钮显示状态
@@ -1138,6 +1326,7 @@ void MainWindow::onHighlightColorRequested() {
 }
 
 void MainWindow::onAddSibling() {
+    if (!m_scene) return;
     if (m_view && m_view->selectedNodeCount() > 1) return;
     // 查找当前选中的节点
     MindMapNode* selectedNode = nullptr;
@@ -1185,6 +1374,7 @@ void MainWindow::onAddSibling() {
 
 // 【新增】添加子节点
 void MainWindow::onAddChild() {
+    if (!m_scene) return;
     if (m_view && m_view->selectedNodeCount() > 1) return;
     // 查找当前选中的节点
     MindMapNode* selectedNode = nullptr;
@@ -1272,7 +1462,7 @@ void MainWindow::updateAddLinkButtonState() {
 // 【新增】整理布局（全局重排）
 void MainWindow::onArrange() {
     MindMapNode* root = findRoot();
-    if (!root) return;
+    if (!root || !m_view) return;
 
     // 【调试】打印当前根节点位置
     qDebug() << "[onArrange] Before: root pos =" << root->pos();
@@ -1584,59 +1774,66 @@ void MainWindow::onNew() {
     auto choice = askSaveChanges();
     if (choice == MainWindow::SaveChoice::Cancelled) return;
 
+    const QString oldPath = m_document ? m_document->filePath() : QString();
     if (choice == MainWindow::SaveChoice::Discarded) {
-        deleteBackupForFile(m_view->currentFilePath());
+        deleteBackupForFile(oldPath);
     }
 
-    m_undoStack->clear();
-    clearScene();
-    setupDefaultTree();
-    m_view->setCurrentFilePath(QString(""));
+    // 新文档：文档模型负责默认节点树；运行时由 replaceDocument() 重建。
+    replaceDocument(new MindMapDocument(MindMapDocument::createNew()));
     updateTitle();
     if (m_pluginHost) m_pluginHost->notifyDocumentLoaded(QString());
 }
 
 void MainWindow::onSave() {
-    QString filePath = m_view->currentFilePath();
+    const QString filePath = m_document ? m_document->filePath() : QString();
     if (filePath.isEmpty()) {
         onSaveAs();
         return;
     }
-    if (performSave(filePath)) {
-        m_undoStack->setClean();
-        updateTitle();
-    }
+    performSave(filePath);
 }
 
 void MainWindow::onSaveAs() {
-    const QString previousPath = m_view->currentFilePath();
     QString filePath = QFileDialog::getSaveFileName(this, QString("保存思维导图"),
                                                     QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation),
                                                     MindMapIO::fileFilter());
     if (filePath.isEmpty()) return;
 
     filePath = MindMapIO::ensureExtension(filePath);
-    if (performSave(filePath)) {
-        if (!previousPath.isEmpty() && QString::compare(previousPath, filePath, Qt::CaseInsensitive) != 0) {
-            deleteBackupForFile(previousPath);
-        }
-        m_view->setCurrentFilePath(filePath);
-        m_undoStack->setClean();
-        updateTitle();
-    }
+    // performSave() 成功后会把文档路径切到新位置、清理旧路径备份并刷新标题。
+    performSave(filePath);
 }
 
 bool MainWindow::performSave(const QString& filePath) {
     PerformanceMetrics::ScopedTimer timer(PerformanceMetrics::Stage::SavePerform);
-    MindMapNode* root = findRoot();
-    if (!root) {
-        QMessageBox::warning(this, QString("保存失败"), QString("找不到根节点"));
+    if (!m_document) return false;
+
+    // 先把所有已加载画布的运行时内容写回文档模型，保证未访问画布保留原 JSON、
+    // 访问过的画布是最新内容，然后整份写入多画布格式。
+    if (!syncLoadedCanvasesAndDocument()) {
+        QMessageBox::warning(this, QString("保存失败"), QString("无法收集画布内容"));
         return false;
     }
     QString errorMessage;
-    if (MindMapIO::saveToFile(root, filePath, &errorMessage)) {
+    if (m_document->saveToFile(filePath, &errorMessage)) {
+        const QString previousPath = m_document->filePath();
+        m_document->setFilePath(filePath);
+        m_document->markClean();
+        if (m_workspace) m_workspace->markAllLoadedCanvasesClean();
+        // 视图里的路径只是给插件读取的显示副本；事实来源是文档。保存/另存后同步
+        // 所有已加载视图（含隐藏画布），插件桥读到旧隐藏视图时也不会拿到过期路径。
+        if (m_workspace) {
+            const auto views = m_workspace->loadedViews();
+            for (MindMapView* view : views) view->setCurrentFilePath(filePath);
+        }
         addRecentFile(filePath);
+        if (previousPath.isEmpty() || QString::compare(previousPath, filePath, Qt::CaseInsensitive) != 0) {
+            // 旧路径的备份已不再对应当前文档；新路径的备份也已完成使命。
+            if (!previousPath.isEmpty()) deleteBackupForFile(previousPath);
+        }
         deleteBackupForFile(filePath);
+        updateTitle();
         return true;
     } else {
         qWarning().noquote() << "[save] failed:" << filePath << errorMessage;
@@ -1669,128 +1866,30 @@ bool MainWindow::performOpen(const QString& filePath) {
         return false;
     }
 
-    QJsonObject previousDocument;
-    const QString previousFilePath = m_view->currentFilePath();
-    if (MindMapNode* previousRoot = findRoot()) {
-        previousDocument = MindMapIO::serialize(previousRoot);
-    }
-    m_undoStack->clear();
-    clearScene();
-
-    auto restorePreviousDocument = [&]() {
-        clearScene();
-        m_undoStack->clear();
-        if (!previousDocument.isEmpty()) {
-            MindMapNode* previousRoot = MindMapIO::deserialize(previousDocument, m_scene);
-            if (previousRoot) {
-                previousRoot->layoutTree(0, 0);
-                previousRoot->adjustLayout();
-                // adjustLayout 可能再移动整棵子树，概要几何必须在最终位置上重算。
-                previousRoot->updateAllSummaryGeometry();
-                previousRoot->updateAllEdges();
-                previousRoot->setNodeSelected(true);
-            }
-        } else {
-            setupDefaultTree();
-        }
-        m_view->setCurrentFilePath(previousFilePath);
-        updateTitle();
-    };
-
-    QProgressDialog progress(QStringLiteral("正在载入思维导图…"), QStringLiteral("取消"), 0, 100, this);
-    progress.setWindowTitle(QStringLiteral("载入思维导图"));
-    progress.setWindowModality(Qt::WindowModal);
-    progress.setMinimumDuration(400);
-    progress.setAutoClose(false);
-    progress.setAutoReset(false);
-    bool cancelled = false;
-    auto lastUiUpdate = QDateTime::currentMSecsSinceEpoch();
-    auto reportProgress = [&](const MindMapIO::LoadProgress& update) {
-        if (progress.wasCanceled()) {
-            cancelled = true;
-            return false;
-        }
-        int value = 0;
-        QString label;
-        switch (update.stage) {
-        case MindMapIO::LoadProgress::Stage::Parsing:
-            value = update.total > 0 ? 5 + update.current * 5 / update.total : 5;
-            label = QStringLiteral("正在读取思维导图文件…");
-            break;
-        case MindMapIO::LoadProgress::Stage::BuildingNodes:
-            value = update.total > 0 ? 10 + update.current * 75 / update.total : 10;
-            label = QStringLiteral("一大批节点正在赶来（%1 / %2）…").arg(update.current).arg(update.total);
-            break;
-        case MindMapIO::LoadProgress::Stage::Finalizing:
-            value = 90;
-            label = update.detail;
-            break;
-        }
-        const qint64 now = QDateTime::currentMSecsSinceEpoch();
-        if (update.current <= 1 || update.current == update.total || now - lastUiUpdate >= 50) {
-            progress.setLabelText(label);
-            progress.setValue(value);
-            lastUiUpdate = now;
-            QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents);
-            if (progress.wasCanceled()) {
-                cancelled = true;
-                return false;
-            }
-        }
-        return true;
-    };
-    MindMapNode* root = MindMapIO::loadFromFile(pathToOpen, m_scene, reportProgress);
-    if (cancelled) {
-        restorePreviousDocument();
-        progress.close();
-        return false;
-    }
-    if (!root) {
+    // 先把文件读进临时文档：解析失败、格式不对都不会碰当前文档，也不再需要
+    // 重建旧场景来“恢复”。多画布与旧单根文件都由 MindMapDocument 统一读取。
+    MindMapDocument loaded;
+    QString loadError;
+    if (!MindMapDocument::loadFromFile(pathToOpen, &loaded, &loadError)) {
+        qWarning().noquote() << "[open] failed:" << pathToOpen << loadError;
         QMessageBox::warning(this, QString("打开失败"), QString("无法解析文件或格式不正确"));
-        restorePreviousDocument();
         return false;
     }
 
-    reportProgress({MindMapIO::LoadProgress::Stage::Finalizing, 0, 1,
-                    QStringLiteral("正在计算布局…")});
-    progress.setLabelText(QStringLiteral("正在计算布局…"));
-    progress.setValue(90);
-    QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents);
-    root->layoutTree(0, 0);
-    root->adjustLayout();
-    // adjustLayout 可能再移动整棵子树，概要几何必须在最终位置上重算。
-    root->updateAllSummaryGeometry();
-    root->updateAllEdges();
-    root->setNodeSelected(true);
-    reportProgress({MindMapIO::LoadProgress::Stage::Finalizing, 1, 1,
-                    QStringLiteral("载入完成")});
-    progress.setValue(100);
-    progress.close();
-
-    // Rebuild the scene bounds from the loaded map. The constructor's
-    // default scene rect is only a fallback for new/small maps.
-    QRectF contentRect = m_scene->itemsBoundingRect();
-    if (!contentRect.isEmpty()) {
-        constexpr qreal margin = 200.0;
-        constexpr qreal minimumSize = 4000.0;
-        contentRect.adjust(-margin, -margin, margin, margin);
-        if (contentRect.width() < minimumSize) {
-            const qreal extra = (minimumSize - contentRect.width()) / 2.0;
-            contentRect.adjust(-extra, 0, extra, 0);
-        }
-        if (contentRect.height() < minimumSize) {
-            const qreal extra = (minimumSize - contentRect.height()) / 2.0;
-            contentRect.adjust(0, -extra, 0, extra);
-        }
-        m_scene->setSceneRect(contentRect);
+    auto choice = askSaveChanges();
+    if (choice == MainWindow::SaveChoice::Cancelled) return false;
+    if (choice == MainWindow::SaveChoice::Discarded) {
+        deleteBackupForFile(m_document ? m_document->filePath() : QString());
     }
-    m_view->centerOn(root);
 
-    m_view->setCurrentFilePath(filePath);
+    // 恢复自动备份时，文档路径仍指向原文件，并把文档标脏，让用户保存时写回原文件；
+    // 原来的做法是压一条“恢复自动备份”撤销命令，现在文档级脏状态同样会触发保存询问。
+    const bool restoredFromBackup = (pathToOpen != filePath);
+    loaded.setFilePath(filePath);
+    if (restoredFromBackup) loaded.setFileDirty(true);
+
+    replaceDocument(new MindMapDocument(loaded));
     addRecentFile(filePath);
-    if (pathToOpen != filePath) {
-        m_undoStack->push(new QUndoCommand(QStringLiteral("恢复自动备份")));
-    }
     updateTitle();
     if (m_pluginHost) m_pluginHost->notifyDocumentLoaded(filePath);
     return true;
@@ -1912,13 +2011,13 @@ bool MainWindow::confirmBackupRestore(const QString& filePath, QString* pathToOp
 }
 
 void MainWindow::performAutoBackup() {
-    if (!m_undoStack || m_undoStack->isClean()) return;
+    if (!m_document || !documentIsModified()) return;
 
-    const QString filePath = m_view ? m_view->currentFilePath() : QString();
+    const QString filePath = m_document->filePath();
     if (filePath.isEmpty()) return;
 
-    MindMapNode* root = findRoot();
-    if (!root) return;
+    // 备份保存的是整份文档（所有画布，不只是当前画布）；未加载画布保留其 JSON。
+    if (!syncLoadedCanvasesAndDocument()) return;
 
     const QString backupPath = backupFilePathFor(filePath);
     QDir backupDir(QFileInfo(backupPath).absolutePath());
@@ -1927,18 +2026,15 @@ void MainWindow::performAutoBackup() {
         return;
     }
 
-    if (!MindMapIO::saveToFile(root, backupPath)) {
-        qWarning() << "Failed to write auto-backup:" << backupPath;
+    QString error;
+    if (!m_document->saveToFile(backupPath, &error)) {
+        qWarning() << "Failed to write auto-backup:" << backupPath << error;
     }
 }
 
 void MainWindow::onOpen() {
-    auto choice = askSaveChanges();
-    if (choice == MainWindow::SaveChoice::Cancelled) return;
-    if (choice == MainWindow::SaveChoice::Discarded) {
-        deleteBackupForFile(m_view->currentFilePath());
-    }
-
+    // 先选文件，真正的保存确认与加载都在 performOpen() 里：解析失败不会先丢当前
+    // 文档，用户取消保存时也还停留在原来的画布上。
     QString filePath = QFileDialog::getOpenFileName(this, QString("打开思维导图"),
                                                     QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation),
                                                     MindMapMarkdownImporter::openFileFilter());
@@ -1979,6 +2075,7 @@ void MainWindow::dropEvent(QDropEvent* event) {
 }
 
 void MainWindow::onInsertFormula() {
+    if (!m_scene) return;
     if (m_view && m_view->selectedNodeCount() > 1) return;
     MindMapNode* targetNode = nullptr;
     for (auto* item : m_scene->items()) {
@@ -2039,6 +2136,7 @@ void MainWindow::onInsertFormula() {
 }
 
 void MainWindow::onInsertImage() {
+    if (!m_scene) return;
     if (m_view && m_view->selectedNodeCount() > 1) return;
     MindMapNode* targetNode = nullptr;
     for (auto* item : m_scene->items()) {
@@ -2162,69 +2260,8 @@ void MainWindow::onAbout() {
     QMessageBox::about(this, QString("关于 leap"), buildAboutText());
 }
 
-void MainWindow::clearScene() {
-    if (m_view) m_view->resetForSceneChange();
-    auto* editingNode = MindMapNode::findEditingNode(m_scene);
-    if (editingNode) editingNode->finishEdit();
-
-    // 【修复】安全清理场景，避免 m_scene->clear() 与 MindMapNode destructor 的冲突
-    // 问题：m_scene->clear() 遍历 items 列表删除 item
-    // 当删除 parent MindMapNode 时，其 destructor 会递归 delete 子节点
-    // 但子节点仍在 items 列表中，clear() 后续会访问已释放的指针 -> crash
-    //
-    // 解决：
-    // 1. 收集所有根节点
-    // 2. 从 scene 中移除所有 MindMapNode
-    // 3. 递归断开所有 parent-child 关系（避免 destructor 中的 removeChild 调用）
-    // 4. 安全地 delete 根节点（destructor 递归 delete 子树，不会访问 parent）
-    // 5. 清理 scene 中剩余的 edge items 等
-
-    // 1. 收集所有根节点
-    QVector<MindMapNode*> rootNodes;
-    for (auto* item : m_scene->items()) {
-        if (auto* node = dynamic_cast<MindMapNode*>(item)) {
-            if (!node->parentNode()) {
-                rootNodes.append(node);
-            }
-        }
-    }
-
-    // 2. 从 scene 中移除所有 MindMapNode（不 delete）
-    for (auto* node : rootNodes) {
-        m_scene->removeItem(node);
-    }
-
-    // 3. 【关键修复】递归断开所有 parent-child 关系
-    // 这样每个节点的 destructor 中 m_parent 为 nullptr，不会调用 removeChild
-    // parent 的 destructor 遍历 m_children 时，delete 每个 child
-    // child 的 destructor 中 m_parent 为 nullptr，安全
-    std::function<void(MindMapNode*)> detachTree;
-    detachTree = [&](MindMapNode* node) {
-        if (!node) return;
-        // 断开与 parent 的关系
-        node->m_parent = nullptr;
-        // 递归处理子节点
-        for (auto* child : node->m_children) {
-            detachTree(child);
-        }
-    };
-    for (auto* node : rootNodes) {
-        detachTree(node);
-    }
-
-    // 4. 安全地 delete 根节点
-    // 根节点的 destructor 会遍历 m_children 并 delete 每个 child
-    // 由于 m_parent 已经被设为 nullptr，child 的 destructor 不会调用 removeChild
-    // 由于已经从 scene 中移除，removeItem 也不会被调用
-    for (auto* node : rootNodes) {
-        delete node;
-    }
-
-    // 5. 清理 scene 中剩余的 items（edge items 等）
-    m_scene->clear();
-}
-
 MindMapNode* MainWindow::findRoot() const {
+    if (!m_scene) return nullptr;
     for (auto* item : m_scene->items()) {
         if (auto* node = dynamic_cast<MindMapNode*>(item)) {
             if (!node->parentNode()) return node;
@@ -2234,11 +2271,11 @@ MindMapNode* MainWindow::findRoot() const {
 }
 
 void MainWindow::updateTitle() {
-    QString fileName = m_view->currentFilePath();
+    QString fileName = m_document ? m_document->filePath() : QString();
     if (fileName.isEmpty()) fileName = QString("未命名");
     else fileName = QFileInfo(fileName).fileName();
 
-    QString modifiedMark = m_undoStack->isClean() ? QString("") : QString("*");
+    QString modifiedMark = documentIsModified() ? QString("*") : QString("");
     setWindowTitle(QString("%1%2").arg(fileName, modifiedMark));
     updateDocumentStatus();
 }
@@ -2273,7 +2310,7 @@ void MainWindow::onExportOutline() {
         exportMode = choice;
     }
 
-    const QString currentPath = m_view->currentFilePath();
+    const QString currentPath = m_document ? m_document->filePath() : QString();
     const QString defaultPath = currentPath.isEmpty()
         ? QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation) + QStringLiteral("/大纲.md")
         : QFileInfo(currentPath).absolutePath() + QStringLiteral("/") +
@@ -2453,87 +2490,10 @@ bool MainWindow::performImportMermaid(const QString& filePath) {
         return false;
     }
 
-    auto choice = askSaveChanges();
-    if (choice == MainWindow::SaveChoice::Cancelled) return false;
-    if (choice == MainWindow::SaveChoice::Discarded) {
-        deleteBackupForFile(m_view->currentFilePath());
-    }
-
-    QJsonObject previousDocument;
-    const QString previousFilePath = m_view->currentFilePath();
-    if (MindMapNode* previousRoot = findRoot()) {
-        previousDocument = MindMapIO::serialize(previousRoot);
-    }
-    m_undoStack->clear();
-    clearScene();
-
-    auto restorePreviousDocument = [&]() {
-        clearScene();
-        m_undoStack->clear();
-        if (!previousDocument.isEmpty()) {
-            MindMapNode* previousRoot = MindMapIO::deserialize(previousDocument, m_scene);
-            if (previousRoot) {
-                previousRoot->layoutTree(0, 0);
-                previousRoot->adjustLayout();
-                // adjustLayout 可能再移动整棵子树，概要几何必须在最终位置上重算。
-                previousRoot->updateAllSummaryGeometry();
-                previousRoot->updateAllEdges();
-                previousRoot->setNodeSelected(true);
-            }
-        } else {
-            setupDefaultTree();
-        }
-        m_view->setCurrentFilePath(previousFilePath);
-        updateTitle();
-    };
-
-    MindMapNode* root = MindMapIO::deserialize(parsed.rootJson, m_scene);
-    if (!root) {
-        QMessageBox::warning(this, QStringLiteral("导入失败"),
-                             QStringLiteral("Mermaid 内容解析成功，但无法生成思维导图节点。"));
-        restorePreviousDocument();
-        return false;
-    }
-    root->layoutTree(0, 0);
-    root->adjustLayout();
-    // adjustLayout 可能再移动整棵子树，概要几何必须在最终位置上重算。
-    root->updateAllSummaryGeometry();
-    root->updateAllEdges();
-    root->setNodeSelected(true);
-
-    QRectF contentRect = m_scene->itemsBoundingRect();
-    if (!contentRect.isEmpty()) {
-        constexpr qreal margin = 200.0;
-        constexpr qreal minimumSize = 4000.0;
-        contentRect.adjust(-margin, -margin, margin, margin);
-        if (contentRect.width() < minimumSize) {
-            const qreal extra = (minimumSize - contentRect.width()) / 2.0;
-            contentRect.adjust(-extra, 0, extra, 0);
-        }
-        if (contentRect.height() < minimumSize) {
-            const qreal extra = (minimumSize - contentRect.height()) / 2.0;
-            contentRect.adjust(0, -extra, 0, extra);
-        }
-        m_scene->setSceneRect(contentRect);
-    }
-    m_view->centerOn(root);
-
-    // 导入的是别人格式的文件，不写回原路径：清空当前路径，首次保存时再问位置，
-    // 免得把 leap 内容直接覆盖到 .mmd 上。
-    m_view->setCurrentFilePath(QString());
-    m_undoStack->push(new QUndoCommand(QStringLiteral("从 Mermaid 导入")));
-    updateTitle();
-    if (m_pluginHost) m_pluginHost->notifyDocumentLoaded(QString());
-
-    QString message = QStringLiteral("已从 %1 导入。\n\n注意：这份文档还没有保存成 leap 文件，"
-                                     "保存时请另选位置。")
-                          .arg(QFileInfo(filePath).fileName());
-    if (!parsed.warnings.isEmpty()) {
-        message += QStringLiteral("\n\n以下内容在导入时被降级或忽略：\n· ") +
-                   parsed.warnings.join(QStringLiteral("\n· "));
-    }
-    QMessageBox::information(this, QStringLiteral("导入完成"), message);
-    return true;
+    // 任务 3 仍保持旧的"导入 = 替换文档"语义，但改走文档+工作区生命周期，
+    // 不再直接操作单根场景。任务 5 会把这里改成向当前文档追加一张画布。
+    return replaceDocumentWithJson(parsed.rootJson, QFileInfo(filePath).fileName(),
+                                   QStringLiteral("从 Mermaid 导入"), parsed.warnings);
 }
 
 namespace {
@@ -2641,75 +2601,38 @@ int MainWindow::askImageImportChoice(int imageCount, bool* remember) {
 
 bool MainWindow::replaceDocumentWithJson(const QJsonObject& rootJson, const QString& sourceFileName,
                                          const QString& actionLabel, const QStringList& warnings) {
-    auto choice = askSaveChanges();
-    if (choice == MainWindow::SaveChoice::Cancelled) return false;
-    if (choice == MainWindow::SaveChoice::Discarded) {
-        deleteBackupForFile(m_view->currentFilePath());
-    }
-
-    QJsonObject previousDocument;
-    const QString previousFilePath = m_view->currentFilePath();
-    if (MindMapNode* previousRoot = findRoot()) {
-        previousDocument = MindMapIO::serialize(previousRoot);
-    }
-    m_undoStack->clear();
-    clearScene();
-
-    auto restorePreviousDocument = [&]() {
-        clearScene();
-        m_undoStack->clear();
-        if (!previousDocument.isEmpty()) {
-            MindMapNode* previousRoot = MindMapIO::deserialize(previousDocument, m_scene);
-            if (previousRoot) {
-                previousRoot->layoutTree(0, 0);
-                previousRoot->adjustLayout();
-                // adjustLayout 可能再移动整棵子树，概要几何必须在最终位置上重算。
-                previousRoot->updateAllSummaryGeometry();
-                previousRoot->updateAllEdges();
-                previousRoot->setNodeSelected(true);
-            }
-        } else {
-            setupDefaultTree();
-        }
-        m_view->setCurrentFilePath(previousFilePath);
-        updateTitle();
-    };
-
-    MindMapNode* root = MindMapIO::deserialize(rootJson, m_scene);
-    if (!root) {
+    Q_UNUSED(actionLabel);
+    // 先验证 JSON 能生成节点树：失败时当前文档一个字节都不动，也不需要保存询问。
+    if (!MindMapIO::isValidRootJson(rootJson)) {
         QMessageBox::warning(this, QStringLiteral("导入失败"),
                              QStringLiteral("内容解析成功，但无法生成思维导图节点。"));
-        restorePreviousDocument();
         return false;
     }
-    root->layoutTree(0, 0);
-    root->adjustLayout();
-    // adjustLayout 可能再移动整棵子树，概要几何必须在最终位置上重算。
-    root->updateAllSummaryGeometry();
-    root->updateAllEdges();
-    root->setNodeSelected(true);
-
-    QRectF contentRect = m_scene->itemsBoundingRect();
-    if (!contentRect.isEmpty()) {
-        constexpr qreal margin = 200.0;
-        constexpr qreal minimumSize = 4000.0;
-        contentRect.adjust(-margin, -margin, margin, margin);
-        if (contentRect.width() < minimumSize) {
-            const qreal extra = (minimumSize - contentRect.width()) / 2.0;
-            contentRect.adjust(-extra, 0, extra, 0);
-        }
-        if (contentRect.height() < minimumSize) {
-            const qreal extra = (minimumSize - contentRect.height()) / 2.0;
-            contentRect.adjust(0, -extra, 0, extra);
-        }
-        m_scene->setSceneRect(contentRect);
+    MindMapNode* probe = MindMapIO::deserialize(rootJson, nullptr);
+    if (!probe) {
+        QMessageBox::warning(this, QStringLiteral("导入失败"),
+                             QStringLiteral("内容解析成功，但无法生成思维导图节点。"));
+        return false;
     }
-    m_view->centerOn(root);
+    delete probe;
 
-    // 导入的是别人格式的文件，不写回原路径：清空当前路径，首次保存时再问位置，
-    // 免得把 leap 内容直接覆盖到 .md 上。
-    m_view->setCurrentFilePath(QString());
-    m_undoStack->push(new QUndoCommand(actionLabel));
+    auto choice = askSaveChanges();
+    if (choice == MainWindow::SaveChoice::Cancelled) return false;
+    const QString previousFilePath = m_document ? m_document->filePath() : QString();
+    if (choice == MainWindow::SaveChoice::Discarded) {
+        deleteBackupForFile(previousFilePath);
+    }
+
+    // 任务 3 仍按旧的“导入 = 单张新文档”语义工作，但走文档+工作区生命周期：
+    // 解析数据成为一张画布的文档。导入的是别人格式的文件，不沿用旧文档路径，
+    // 首次保存时再问位置，免得把 leap 内容直接覆盖到 .md/.mmd 上。
+    // 任务 5 会把它改成向当前文档追加画布并保留路径。
+    MindMapDocument imported = MindMapDocument::createNew();
+    imported.setCanvasRoot(imported.currentCanvasId(), rootJson);
+    imported.setFileDirty(true);
+    imported.setFilePath(QString());
+
+    replaceDocument(new MindMapDocument(imported));
     updateTitle();
     if (m_pluginHost) m_pluginHost->notifyDocumentLoaded(QString());
 
@@ -2788,12 +2711,8 @@ bool MainWindow::performImportOutline(const QString& filePath) {
 }
 
 void MainWindow::onImportOutline() {
-    auto choice = askSaveChanges();
-    if (choice == MainWindow::SaveChoice::Cancelled) return;
-    if (choice == MainWindow::SaveChoice::Discarded) {
-        deleteBackupForFile(m_view->currentFilePath());
-    }
-
+    // 先选文件并解析；真正的保存确认在 replaceDocumentWithJson() 里只问一次，
+    // 解析失败或图文选择取消时不会打扰当前文档。
     const QString filePath = QFileDialog::getOpenFileName(
         this, QStringLiteral("导入大纲"),
         QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation),
@@ -2809,7 +2728,7 @@ void MainWindow::onExportMermaid() {
         QMessageBox::warning(this, QStringLiteral("导出失败"), QStringLiteral("没有可导出的节点"));
         return;
     }
-    const QString currentPath = m_view->currentFilePath();
+    const QString currentPath = m_document ? m_document->filePath() : QString();
     const QString defaultPath = currentPath.isEmpty()
         ? QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation) +
               QStringLiteral("/思维导图.mmd")
@@ -2839,6 +2758,7 @@ void MainWindow::onExportMermaid() {
 }
 
 void MainWindow::onExportPng() {
+    if (!m_scene) return;
     QRectF itemsRect = m_scene->itemsBoundingRect();
     if (itemsRect.isEmpty()) {
         QMessageBox::warning(this, QString("导出失败"), QString("场景为空，没有可导出的内容"));
@@ -2871,6 +2791,7 @@ void MainWindow::onExportPng() {
 }
 
 void MainWindow::onExportPdf() {
+    if (!m_scene) return;
     QRectF itemsRect = m_scene->itemsBoundingRect();
     if (itemsRect.isEmpty()) {
         QMessageBox::warning(this, QString("导出失败"), QString("场景为空，没有可导出的内容"));
@@ -2894,6 +2815,7 @@ void MainWindow::onExportPdf() {
 }
 
 void MainWindow::onExportSvg() {
+    if (!m_scene) return;
     QRectF itemsRect = m_scene->itemsBoundingRect();
     if (itemsRect.isEmpty()) {
         QMessageBox::warning(this, QString("导出失败"), QString("场景为空，没有可导出的内容"));
@@ -2920,6 +2842,7 @@ void MainWindow::onExportSvg() {
 }
 
 void MainWindow::onExportPpt() {
+    if (!m_scene) return;
     QRectF itemsRect = m_scene->itemsBoundingRect();
     if (itemsRect.isEmpty()) {
         QMessageBox::warning(this, QString("导出失败"), QString("场景为空，没有可导出的内容"));
@@ -2939,40 +2862,6 @@ void MainWindow::onExportPpt() {
         QMessageBox::warning(this, QString("导出失败"),
                              errorMessage.isEmpty() ? QString("无法写入 PPT 文件，请检查路径和权限") : errorMessage);
     }
-}
-
-void MainWindow::setupDefaultTree() {
-    auto* root = new MindMapNode(QString("根节点"));
-    auto* child1 = new MindMapNode(QString("子节点1"));
-    auto* child2 = new MindMapNode(QString("子节点2"));
-    auto* grand1 = new MindMapNode(QString("孙节点1"));
-    auto* grand2 = new MindMapNode(QString("孙节点2"));
-
-    root->addChild(child1);
-    root->addChild(child2);
-    child1->addChild(grand1);
-    child1->addChild(grand2);
-
-    m_scene->addItem(root);
-    m_scene->addItem(child1);
-    m_scene->addItem(child2);
-    m_scene->addItem(grand1);
-    m_scene->addItem(grand2);
-
-    // 只在“新建文档”这条路径上做一次整树样式刷新：上面这些节点都是先无 parent 创建、
-    // 再通过 addChild 挂接，addChild 只刷新子树，根节点永远走不到 applyStyle(updateText=true)，
-    // 于是新建后根节点的字体/字色/对齐/行距会停留在 QTextDocument 默认值上。
-    // 加载文件不能走这里（文件里的显式格式由 MindMapIO::isLoading() 保护），
-    // 所以刷新放在 setupDefaultTree() 内部 —— 它只被 onNew() 和“恢复不了上一个文档”时调用。
-    root->applyLevelStyles(root->levelStyles());
-
-    root->layoutTree(0, 0);
-    root->adjustLayout();
-    // adjustLayout 可能再移动整棵子树，概要几何必须在最终位置上重算。
-    root->updateAllSummaryGeometry();
-    root->updateAllEdges();
-    root->setNodeSelected(true);
-    m_view->centerOn(root);
 }
 
 void MainWindow::setupResponsiveToolbar() {
@@ -3034,47 +2923,37 @@ void MainWindow::resizeEvent(QResizeEvent* event) {
 void MainWindow::applyTheme(bool dark) {
     if (!m_toolbar) return;
 
-    // 1. 设置画布背景
-    m_view->setBackgroundBrush(QBrush(dark ? QColor(30, 30, 30) : Qt::white));
+    // 1. 先设全局节点主题状态，再让每个已加载画布按新主题重绘：节点与连线
+    //    的颜色查询（themeHighlight/themeHover 等）读的就是这个静态状态。
+    MindMapNode::setDarkMode(dark);
+
+    // 主题是窗口级状态：所有已加载画布（含隐藏画布）都要换背景、节点颜色与滚动条样式，
+    // 否则切回隐藏画布会看到旧主题。没有当前画布时只更新窗口自身样式。
+    const auto views = m_workspace ? m_workspace->loadedViews() : QVector<MindMapView*>();
+    for (MindMapView* view : views) applyCanvasViewTheme(view, dark);
 
     // 2. 主窗口自绘标题栏、命令栏、状态栏、菜单和按钮
     updateWindowChrome(dark);
+    // 侧边栏与画布同处一层，滚动条与背景各自套一份同样的样式，
+    // 否则深色模式下侧边栏会是一条亮色竖条。
+    applyPluginSidebarTheme(dark);
     if (m_floatingEditToolbar) {
         m_floatingEditToolbar->applyTheme(dark);
     }
 
-    // 3. 设置 MindMapNode 全局深色模式状态
-    MindMapNode::setDarkMode(dark);
+    // 3. 插件主题通知放到最后（updateWindowChrome 内部会刷新文档状态）
+    if (m_pluginHost) m_pluginHost->notifyThemeChanged(dark);
+}
 
-    // 7. 更新所有节点颜色（调用 applyThemeColors 来更新文本颜色）
-    for (auto* item : m_scene->items()) {
-        if (auto* node = dynamic_cast<MindMapNode*>(item)) {
-            node->applyThemeColors();
-        }
-    }
+// 给一个画布视图套用主题：背景、滚动条与节点/连线颜色。视图可能当前未显示，
+// 所以不能依赖 m_view/m_scene 指针，也不改变任何画布的选中或当前状态。
+void MainWindow::applyCanvasViewTheme(MindMapView* view, bool dark) {
+    if (!view) return;
 
-    // 【修复】重新绘制所有连接线，使颜色随主题实时切换
-    // 先收集根节点（避免在遍历 items() 时修改 items 导致迭代器失效）
-    QVector<MindMapNode*> rootNodes;
-    for (auto* item : m_scene->items()) {
-        if (auto* node = dynamic_cast<MindMapNode*>(item)) {
-            if (!node->parentNode()) {
-                rootNodes.append(node);
-            }
-        }
-    }
-    for (auto* root : rootNodes) {
-        root->clearEdges();
-        root->updateAllEdges();
-    }
+    view->setBackgroundBrush(QBrush(dark ? QColor(30, 30, 30) : Qt::white));
 
-    // 8. 触发一次场景更新
-    if (m_scene) {
-        m_scene->update();
-    }
-
-    // 9. 滚动条样式
-    QString scrollBarStyle = dark ? R"(
+    // 滚动条样式与旧版 applyTheme 保持一致，也应用到隐藏视图。
+    const QString scrollBarStyle = dark ? R"(
         QScrollBar:vertical { background: #2d2d2d; width: 12px; margin: 0px; border-radius: 6px; }
         QScrollBar::handle:vertical { background: #4a4a4a; min-height: 30px; border-radius: 6px; margin: 2px; }
         QScrollBar::handle:vertical:hover { background: #5a5a5a; }
@@ -3093,13 +2972,27 @@ void MainWindow::applyTheme(bool dark) {
         QScrollBar::handle:horizontal:hover { background: #a0a0a0; }
         QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width: 0px; }
     )";
-    m_view->setStyleSheet(scrollBarStyle);
-    // 侧边栏与画布同处一层，滚动条与背景各自套一份同样的样式，
-    // 否则深色模式下侧边栏会是一条亮色竖条。
-    applyPluginSidebarTheme(dark);
+    view->setStyleSheet(scrollBarStyle);
 
-    // 10. 主窗口自绘标题栏不需要 DWM 系统标题栏着色；仅通知插件主题变了。
-    if (m_pluginHost) m_pluginHost->notifyThemeChanged(dark);
+    QGraphicsScene* scene = view->scene();
+    if (!scene) return;
+    // 更新所有节点颜色，并重建连接线。
+    for (auto* item : scene->items()) {
+        if (auto* node = dynamic_cast<MindMapNode*>(item)) {
+            node->applyThemeColors();
+        }
+    }
+    QVector<MindMapNode*> rootNodes;
+    for (auto* item : scene->items()) {
+        if (auto* node = dynamic_cast<MindMapNode*>(item)) {
+            if (!node->parentNode()) rootNodes.append(node);
+        }
+    }
+    for (auto* root : rootNodes) {
+        root->clearEdges();
+        root->updateAllEdges();
+    }
+    scene->update();
 }
 
 // 【新增】设置Windows标题栏深色模式
@@ -3144,11 +3037,11 @@ void MainWindow::setWindowsTitleBarDark(bool dark) {
 // 【新增】询问是否保存更改，返回用户的选择结果
 // 【新增】保存确认对话框的返回结果
 MainWindow::SaveChoice MainWindow::askSaveChanges() {
-    if (m_undoStack->isClean()) {
+    if (!documentIsModified()) {
         return MainWindow::SaveChoice::Saved; // 没有更改，视为已保存
     }
 
-    QString fileName = m_view->currentFilePath();
+    QString fileName = m_document ? m_document->filePath() : QString();
     if (fileName.isEmpty()) fileName = QString("未命名");
     else fileName = QFileInfo(fileName).fileName();
 
@@ -3175,7 +3068,7 @@ MainWindow::SaveChoice MainWindow::askSaveChanges() {
     int ret = msgBox.exec();
     if (ret == QMessageBox::Save) {
         onSave();
-        if (!m_undoStack->isClean()) {
+        if (documentIsModified()) {
             return MainWindow::SaveChoice::Cancelled; // 保存失败或用户取消了保存对话框
         }
         return MainWindow::SaveChoice::Saved;
@@ -3191,7 +3084,7 @@ void MainWindow::closeEvent(QCloseEvent* event) {
     if (choice == MainWindow::SaveChoice::Cancelled) {
         event->ignore();
     } else {
-        deleteBackupForFile(m_view->currentFilePath());
+        deleteBackupForFile(m_document ? m_document->filePath() : QString());
         event->accept();
     }
 }

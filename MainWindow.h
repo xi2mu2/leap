@@ -21,6 +21,8 @@ class QTimer;
 class QMenu;
 class MindMapView;
 class MindMapNode;
+class MindMapDocument;
+class CanvasWorkspace;
 class FloatingEditToolbar;
 class NewUserGuideController;
 class PluginManager;
@@ -112,15 +114,24 @@ private:
     // 用一份 MindMapIO 根节点 JSON 替换当前文档（失败时回滚到原文档）
     bool replaceDocumentWithJson(const QJsonObject& rootJson, const QString& sourceFileName,
                                  const QString& actionLabel, const QStringList& warnings);
+    // 交给 CanvasWorkspace 按需创建的每个画布视图接线（save/open/new、向导、缩放、选中、插件事件）。
+    void onCanvasViewCreated(MindMapView* view);
+    // 把 m_scene/m_view/m_undoStack 同步为当前画布，并刷新撤销按钮、缩放、插件桥、标题脏点。
+    void bindCurrentCanvas();
+    // 文档被替换（新建/打开/导入）后统一走这里：释放旧运行时、接管新文档并重新绑定当前画布。
+    void replaceDocument(MindMapDocument* newDoc);
+    bool documentIsModified() const;
+    // 保存前把所有已加载画布序列化回文档；任一画布失败返回 false。
+    bool syncLoadedCanvasesAndDocument();
+    // 给指定视图套用当前主题（背景、滚动条、节点/连线颜色）；也会在每次新视图创建时调用。
+    void applyCanvasViewTheme(MindMapView* view, bool dark);
     void performAutoBackup();
     bool shouldPromptForBackup(const QString& filePath) const;
     bool confirmBackupRestore(const QString& filePath, QString* pathToOpen);
     QString backupFilePathFor(const QString& filePath) const;
     bool deleteBackupForFile(const QString& filePath);
-    void clearScene();
     MindMapNode* findRoot() const;
     void updateTitle();
-    void setupDefaultTree();
     void setupToolbar();
 
     // 【优化】响应式工具栏
@@ -177,9 +188,26 @@ private:
     void updateFloatingEditToolbar();
 
 
-    QGraphicsScene* m_scene;
-    MindMapView* m_view;
-    QUndoStack* m_undoStack;
+    // 当前画布指针：生命周期由 CanvasWorkspace 管理，这里只是同步出来的只读视图。
+    QGraphicsScene* m_scene = nullptr;
+    MindMapView* m_view = nullptr;
+    QUndoStack* m_undoStack = nullptr;
+    // 文档与每画布运行时。m_document 可被新建/打开/导入整体替换。
+    MindMapDocument* m_document = nullptr;
+    CanvasWorkspace* m_workspace = nullptr;
+    // 撤销/重做按钮只跟随当前画布的撤销栈；换栈时断开上一组连接，避免旧栈状态串台。
+    QMetaObject::Connection m_undoCanUndoConnection;
+    QMetaObject::Connection m_undoCanRedoConnection;
+    // 上一次绑定/通知时的当前画布 id，用于只在画布真正切换时补发选中通知。
+    QString m_boundCanvasId;
+    // 文档替换（新建/打开/导入）过程中为 true：抑制 workspace 发来的"画布切换"
+    // 插件通知，由替换流程在最后统一发 notifyDocumentLoaded。
+    bool m_replacingDocument = false;
+    // viewCreated 刚为本次切换新建了视图；currentCanvasChanged 消费它，避免对新视图
+    // 的根默认选中与切换时的显式选中通知重复。
+    bool m_newCanvasViewJustCreated = false;
+    // 工具栏里的隐藏图片按钮，新视图创建后也要指向它，插件/节点选中刷新才有效。
+    QPushButton* m_insertImageButton = nullptr;
     QTimer* m_autoBackupTimer = nullptr;
 
     // 窗口框架

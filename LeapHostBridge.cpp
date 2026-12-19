@@ -112,6 +112,13 @@ LeapHostBridge::LeapHostBridge(QWidget* window,
       m_undoStack(undoStack),
       m_view(view) {}
 
+void LeapHostBridge::setCurrentCanvas(QGraphicsScene* scene, QUndoStack* undoStack,
+                                      MindMapView* view) {
+    m_scene = scene;
+    m_undoStack = undoStack;
+    m_view = view;
+}
+
 void LeapHostBridge::setCurrentPlugin(const QString& dir, const QString& id,
                                       const QString& displayName) {
     m_currentPluginDir = dir;
