@@ -1,0 +1,81 @@
+#pragma once
+
+#include <QVector>
+#include <QWidget>
+
+class MindMapDocument;
+class MindMapView;
+class QGraphicsScene;
+class QStackedWidget;
+class QUndoStack;
+
+// CanvasWorkspace 持有每张已加载画布独立的 QGraphicsScene / MindMapView / QUndoStack，
+// 并用 QStackedWidget 只显示当前画布。未访问的画布只保留文档里的 root JSON，首次激活时才
+// 反序列化并布局（懒加载）。本类不修改文档的 dirty 状态：节点编辑是否未保存由每张画布
+// 自己的撤销栈是否 clean 决定，画布列表级变更由 MindMapDocument 负责。
+class CanvasWorkspace : public QWidget {
+    Q_OBJECT
+public:
+    explicit CanvasWorkspace(QWidget* parent = nullptr);
+    ~CanvasWorkspace() override;
+
+    // 释放旧的运行时，记录文档指针，然后只加载并显示 doc->currentCanvasId()。
+    // doc 为空或当前 id 不存在时不创建任何运行时。除当前画布外的画布保持未加载。
+    void setDocument(MindMapDocument* doc);
+
+    // 激活画布：未知 id 返回 false 并停留在当前画布；未加载的画布在此时从文档 JSON
+    // 反序列化、布局并创建视图与撤销栈。成功时更新 doc 当前画布、显示对应视图并发出
+    // currentCanvasChanged（对当前画布重复激活是 no-op，不重建视图也不重复发信号）。
+    bool activateCanvas(const QString& id);
+
+    // 销毁指定画布的运行时；若它是当前画布，先切到文档的当前画布（应由调用者在
+    // removeCanvas 之后调用，使文档当前 id 已经指向相邻画布）。未知 id 为 no-op。
+    void releaseCanvas(const QString& id);
+
+    // 释放所有运行时，不依赖文档当前 id。供打开/新建文档替换时使用。
+    void releaseAll();
+
+    // 将每个已加载画布当前的根节点序列化后写回文档。未加载画布保持文档中的原 JSON。
+    // 任一回写失败（无根/文档已不包含该画布）时返回 false，但继续尝试其余画布。
+    bool syncLoadedCanvases();
+
+    // 已加载且撤销栈不 clean 时为 true；未加载的画布为 false。
+    bool canvasHasUnsavedChanges(const QString& id) const;
+    int loadedCanvasCount() const;
+
+    QGraphicsScene* currentScene() const;
+    MindMapView* currentView() const;
+    QUndoStack* currentUndoStack() const;
+
+signals:
+    // 每个画布视图首次创建后、激活切换完成时触发一次（此时 currentView() 已是它）。
+    void viewCreated(MindMapView* view);
+    // 当前画布真正变化时触发；重复激活当前画布不触发；释放当前画布切走时触发。
+    void currentCanvasChanged(const QString& id);
+    // 某画布撤销栈的 clean 状态真正发生变化时触发；释放画布不触发。
+    void canvasModifiedChanged(const QString& id, bool modified);
+
+private:
+    struct Runtime {
+        QString id;
+        QGraphicsScene* scene = nullptr;
+        MindMapView* view = nullptr;
+        QUndoStack* stack = nullptr;
+    };
+
+    Runtime* runtime(const QString& id) const;
+    Runtime* currentRuntime() const;
+
+    // 从文档 JSON 构建新运行时并加入 m_runtimes；不改变当前画布、不发信号。
+    // 反序列化/布局失败时清理临时对象并返回 nullptr（不修改文档状态）。
+    Runtime* createRuntime(const QString& id);
+    // 结束指定运行时可能的节点编辑与视图瞬态交互，不改撤销栈 clean 状态。
+    void finishRuntimeInteractions(Runtime* rt);
+    // 删除运行时对象：先断开栈信号、清空栈，再删除视图、场景与栈。
+    void destroyRuntime(Runtime* rt);
+
+    MindMapDocument* m_document = nullptr;
+    QStackedWidget* m_stack = nullptr;
+    QVector<Runtime*> m_runtimes;
+    QString m_currentId;
+};

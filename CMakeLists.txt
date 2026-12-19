@@ -133,6 +133,8 @@ add_executable(leap WIN32
     MindMapIO.h
     MindMapDocument.cpp
     MindMapDocument.h
+    CanvasWorkspace.cpp
+    CanvasWorkspace.h
     MindMapNode.cpp
     MindMapNode.h
     MindMapSummaryItem.cpp
@@ -376,6 +378,18 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME mindmap_document_test COMMAND mindmap_document_test)
     set_tests_properties(mindmap_document_test PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+    # 多画布运行时：每画布独立 scene/view/undoStack，验证内容隔离、独立撤销历史、
+    # 缩放/滚动位置保留、懒加载、sync 只回写已加载画布与释放清理。
+    add_executable(mindmap_canvas_workspace_test
+        tests/MindMapCanvasWorkspaceTest.cpp ${LEAP_CACHE_TEST_SOURCES})
+    target_include_directories(mindmap_canvas_workspace_test PRIVATE "${CMAKE_SOURCE_DIR}" "${CMAKE_SOURCE_DIR}/libs" "${LEAP_GENERATED_DIR}")
+    target_link_libraries(mindmap_canvas_workspace_test PRIVATE ${LEAP_MAIN_TEST_LINK_LIBS})
+    if(WIN32)
+        target_link_libraries(mindmap_canvas_workspace_test PRIVATE dwmapi bcrypt)
+    endif()
+    add_test(NAME mindmap_canvas_workspace_test COMMAND mindmap_canvas_workspace_test)
+    set_tests_properties(mindmap_canvas_workspace_test PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
     # ReplaceDocumentCommand 往返：插件批量改写文档（LeapDocumentWriter）的底座。
     add_executable(mindmap_document_replace_test

@@ -364,6 +364,127 @@ void MindMapView::resetForSceneChange() {
     resetStateForSceneChange();
 }
 
+// 画布切换前收尾：只清交互瞬态，场景内容、zoom、滚动条、选中与撤销栈全部保留。
+// 与 resetStateForSceneChange() 的区别：
+//   - 场景不会被清空，所以预览虚线/框选矩形等由视图拥有的临时图元要主动 delete；
+//   - 拖动过程中已经实时改写的几何（概要范围/端点/标签位置/弯度/节点宽度）要
+//     回滚到拖前状态，否则会留下无法撤销的变更；
+//   - 保留选中（节点与连线）、当前缩放与滚动位置。
+void MindMapView::endInteractionForCanvasSwitch() {
+    // 正在跑的视野动画会在隐藏后继续写滚动条，先停掉；不改当前滚动位置。
+    stopViewportAnimation();
+
+    // 连线标签编辑框也是编辑态：按正常失焦语义提交，避免编辑框/焦点被带进隐藏视图。
+    // commitAnyRelationshipLabelEdit() 只提交标签并压入当前画布的撤销栈，不清场景。
+    commitAnyRelationshipLabelEdit();
+
+    // 悬停态：tracker.clear() 只解除 owner，节点自身的 m_isHovered 仍需清掉，
+    // 否则隐藏画布切回来时虚线悬停框会残留到下一次鼠标移动。
+    if (scene()) {
+        const QPointF farAway(-1.0e9, -1.0e9);
+        const auto items = scene()->items();
+        for (QGraphicsItem* item : items) {
+            if (auto* node = dynamic_cast<MindMapNode*>(item)) {
+                if (node->isHovered()) node->updateHoverState(farAway);
+            }
+        }
+    }
+    if (m_hoveredCoverItem && MindMapSummaryItem::isLive(m_hoveredCoverItem)) {
+        m_hoveredCoverItem->setCoverHovered(false);
+    }
+    m_hoveredCoverItem = nullptr;
+    m_hoverTracker.clear(scene());
+    invalidateHoverQueryCache();
+
+    // 连线模式与虚线预览：场景保留，因此必须真正删除预览图元。
+    if (m_linkMode || m_linkFromNode || m_linkPreviewItem) {
+        cancelLinkMode();
+    }
+    m_linkJustCompleted = false;
+
+    // 连线标签拖动：回滚到拖前位置并清拖动态。
+    if (m_labelDragRelationship) {
+        if (MindMapRelationshipItem::isLive(m_labelDragRelationship)) {
+            m_labelDragRelationship->setLabelT(m_labelDragStartT);
+        }
+        m_labelDragRelationship = nullptr;
+        m_labelDragMoved = false;
+    }
+    // 弯度手柄拖动：按拖前模式恢复（与 MoveRelationshipBendCommand::undo 一致）。
+    if (m_bendDragRelationship) {
+        if (MindMapRelationshipItem::isLive(m_bendDragRelationship)) {
+            if (m_bendDragWasAuto) {
+                m_bendDragRelationship->setBendsAutomatic();
+            } else if (m_bendDragWasDefaultArc) {
+                m_bendDragRelationship->resetBends();
+            } else {
+                m_bendDragRelationship->setBendManual(m_bendDragIndex, m_bendDragOldPos);
+            }
+        }
+        m_bendDragRelationship = nullptr;
+        m_bendDragMoved = false;
+        m_bendDragWasAuto = true;
+        m_bendDragWasDefaultArc = false;
+    }
+    // 端点拖动：恢复拖前端点/固定状态并清指针。
+    if (m_endpointDragRelationship) {
+        cancelEndpointDrag();
+    }
+    m_endpointDragRelationship = nullptr;
+    m_endpointDragOrigNode = nullptr;
+    m_endpointDragMoved = false;
+    m_endpointDragHadDir = false;
+    m_endpointDragRightCancel = false;
+
+    // 概要作用框边界拖动：回滚到拖前覆盖区间，再丢掉边界指针与悬停指针。
+    if (m_summaryBoundaryNode) {
+        if (MindMapNode::isLive(m_summaryBoundaryNode)) {
+            MindMapNode* summary = m_summaryBoundaryNode;
+            if (MindMapNode* parent = summary->parentNode()) {
+                const QVector<MindMapNode*> siblings = parent->childNodes();
+                if (m_summaryBoundaryStartFirst >= 0 && m_summaryBoundaryStartLast >= 0 &&
+                    m_summaryBoundaryStartFirst < siblings.size() &&
+                    m_summaryBoundaryStartLast < siblings.size()) {
+                    summary->setCoverRange(siblings.at(m_summaryBoundaryStartFirst),
+                                           siblings.at(m_summaryBoundaryStartLast),
+                                           m_summaryBoundaryStartFirst,
+                                           m_summaryBoundaryStartLast);
+                    parent->updateAllSummaryGeometry();
+                }
+            }
+        }
+        cancelSummaryBoundaryDrag();
+    }
+
+    // 节点宽度拖动：恢复拖前宽度（预览值不进入撤销栈）。
+    if (m_isResizingNode && m_resizingNode && MindMapNode::isLive(m_resizingNode)) {
+        m_resizingNode->setNodeContentWidth(m_resizeStartWidth);
+        if (scene()) scene()->update();
+    }
+    m_isResizingNode = false;
+    m_resizingNode = nullptr;
+    m_resizeEdge = 0;
+
+    // 节点拖动/框选/多选拖动：归还透明度、删除拖拽代理/框选矩形/落点指示器。
+    // resetDragState() 只恢复多选列表里的节点透明度，单选拖动的主节点要在这里
+    // 单独恢复（mouseRelease 路径原本是在调用前手动恢复的）。
+    if (m_draggedNode && MindMapNode::isLive(m_draggedNode)) {
+        m_draggedNode->setOpacity(1.0);
+    }
+    resetDragState();
+    m_autoEditClickCandidate = nullptr;
+    m_autoEditClickStartPos = QPoint();
+    m_dragging = false;
+    m_rightDragReported = false;
+    m_rightDragStartPos = QPoint();
+    m_lastPos = QPoint();
+    viewport()->setCursor(Qt::ArrowCursor);
+
+    // 明确不动：节点/连线选中（m_selectedRelationship 及各节点选中态）、
+    // 视图 transform/滚动条、撤销栈、场景内容。
+    if (scene()) scene()->update();
+}
+
 void MindMapView::forgetNode(MindMapNode* node) {
     if (!node) return;
     // 该节点已进入析构流程：凡是本视图为它保留的交互态都要就地作废，
