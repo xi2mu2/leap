@@ -135,6 +135,8 @@ add_executable(leap WIN32
     MindMapDocument.h
     CanvasWorkspace.cpp
     CanvasWorkspace.h
+    CanvasBar.cpp
+    CanvasBar.h
     MindMapNode.cpp
     MindMapNode.h
     MindMapSummaryItem.cpp
@@ -390,6 +392,14 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME mindmap_canvas_workspace_test COMMAND mindmap_canvas_workspace_test)
     set_tests_properties(mindmap_canvas_workspace_test PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+    # 底部画布栏：按钮列表/当前高亮、+、点击切换、内联重命名、右键菜单、横向滚动。
+    add_executable(mindmap_canvas_bar_test
+        tests/CanvasBarTest.cpp CanvasBar.cpp CanvasBar.h)
+    target_include_directories(mindmap_canvas_bar_test PRIVATE "${CMAKE_SOURCE_DIR}")
+    target_link_libraries(mindmap_canvas_bar_test PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets)
+    add_test(NAME mindmap_canvas_bar_test COMMAND mindmap_canvas_bar_test)
+    set_tests_properties(mindmap_canvas_bar_test PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
     # ReplaceDocumentCommand 往返：插件批量改写文档（LeapDocumentWriter）的底座。
     add_executable(mindmap_document_replace_test

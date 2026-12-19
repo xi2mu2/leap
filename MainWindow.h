@@ -23,6 +23,7 @@ class MindMapView;
 class MindMapNode;
 class MindMapDocument;
 class CanvasWorkspace;
+class CanvasBar;
 class FloatingEditToolbar;
 class NewUserGuideController;
 class PluginManager;
@@ -120,6 +121,13 @@ private:
     void bindCurrentCanvas();
     // 文档被替换（新建/打开/导入）后统一走这里：释放旧运行时、接管新文档并重新绑定当前画布。
     void replaceDocument(MindMapDocument* newDoc);
+    // 底部画布栏的五项操作（新建/切换/重命名/复制/删除），都不进入节点撤销栈。
+    void onAddCanvas();
+    void onActivateCanvas(const QString& id);
+    void onRenameCanvas(const QString& id, const QString& name);
+    void onDuplicateCanvas(const QString& id);
+    void onDeleteCanvas(const QString& id);
+    void refreshCanvasBar();
     bool documentIsModified() const;
     // 保存前把所有已加载画布序列化回文档；任一画布失败返回 false。
     bool syncLoadedCanvasesAndDocument();
@@ -223,7 +231,7 @@ private:
     QLabel* m_toolbarDirtyDot = nullptr;
 
     // 状态栏
-    QLabel* m_statusFileLabel = nullptr;
+    CanvasBar* m_canvasBar = nullptr;
     QToolButton* m_zoomOutBtn = nullptr;
     QToolButton* m_zoomInBtn = nullptr;
 

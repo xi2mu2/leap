@@ -18,6 +18,7 @@ bool UiColors::s_isDark = false;
 #include "MindMapIO.h"
 #include "MindMapDocument.h"
 #include "CanvasWorkspace.h"
+#include "CanvasBar.h"
 #include "PerformanceMetrics.h"
 #include "MindMapImageItem.h"
 #include "MindMapFormulaDialog.h"
@@ -581,13 +582,14 @@ void MainWindow::setupStatusBar() {
     layout->setContentsMargins(14, 0, 10, 0);
     layout->setSpacing(6);
 
-    m_statusFileLabel = new QLabel(m_statusBar);
-    m_statusFileLabel->setObjectName(QStringLiteral("statusFile"));
-    m_statusFileLabel->setMaximumWidth(220);
-    m_statusFileLabel->setMinimumWidth(0);
-    m_statusFileLabel->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
-    layout->addWidget(m_statusFileLabel);
-    layout->addStretch(1);
+    m_canvasBar = new CanvasBar(m_statusBar);
+    layout->addWidget(m_canvasBar, 1);
+    connect(m_canvasBar, &CanvasBar::addRequested, this, &MainWindow::onAddCanvas);
+    connect(m_canvasBar, &CanvasBar::canvasActivated, this, &MainWindow::onActivateCanvas);
+    connect(m_canvasBar, &CanvasBar::renameRequested, this, &MainWindow::onRenameCanvas);
+    connect(m_canvasBar, &CanvasBar::duplicateRequested, this, &MainWindow::onDuplicateCanvas);
+    connect(m_canvasBar, &CanvasBar::deleteRequested, this, &MainWindow::onDeleteCanvas);
+    refreshCanvasBar();
 
     m_zoomOutBtn = new QToolButton(m_statusBar);
     m_zoomOutBtn->setObjectName(QStringLiteral("statusZoom"));
@@ -625,17 +627,102 @@ void MainWindow::setupStatusBar() {
 }
 
 void MainWindow::updateDocumentStatus() {
-    if (!m_statusFileLabel) return;
-
-    // 任务 4 之前这里仍显示文档路径（文档级，不再取单视图的 currentFilePath）。
-    const QString path = m_document ? m_document->filePath() : QString();
-    const QString display = path.isEmpty() ? QStringLiteral("未命名") : QFileInfo(path).fileName();
-    m_statusFileLabel->setText(m_statusFileLabel->fontMetrics().elidedText(display, Qt::ElideMiddle, 220));
-    m_statusFileLabel->setToolTip(path.isEmpty() ? display : QDir::toNativeSeparators(path));
-
     if (m_toolbarDirtyDot) {
         m_toolbarDirtyDot->setVisible(documentIsModified());
     }
+}
+
+void MainWindow::refreshCanvasBar() {
+    if (!m_canvasBar) return;
+    QVector<CanvasBar::Item> items;
+    QString currentId;
+    if (m_document) {
+        currentId = m_document->currentCanvasId();
+        const auto canvases = m_document->canvases();
+        items.reserve(canvases.size());
+        for (const CanvasData& canvas : canvases) {
+            items.append(CanvasBar::Item{canvas.id, canvas.name.trimmed().isEmpty() ? QStringLiteral("未命名") : canvas.name});
+        }
+    }
+    m_canvasBar->setCanvasItems(items, currentId);
+}
+
+void MainWindow::onActivateCanvas(const QString& id) {
+    if (!m_workspace || !m_document || id.isEmpty()) return;
+    if (id == m_document->currentCanvasId()) {
+        refreshCanvasBar();
+        return;
+    }
+    if (m_workspace->activateCanvas(id)) {
+        refreshCanvasBar();
+    } else {
+        refreshCanvasBar();
+    }
+}
+
+void MainWindow::onAddCanvas() {
+    if (!m_document || !m_workspace) return;
+    const QString id = m_document->addCanvas();
+    if (id.isEmpty()) return;
+    m_workspace->activateCanvas(id);
+    refreshCanvasBar();
+    if (m_view) m_view->setFocus();
+    updateTitle();
+}
+
+void MainWindow::onRenameCanvas(const QString& id, const QString& name) {
+    if (!m_document) return;
+    if (m_document->renameCanvas(id, name)) {
+        refreshCanvasBar();
+        updateTitle();
+    } else {
+        refreshCanvasBar();
+    }
+}
+
+void MainWindow::onDuplicateCanvas(const QString& id) {
+    if (!m_document || !m_workspace) return;
+    // 先把所有已加载画布的最新内容写回文档，副本从最新 JSON 深拷贝。
+    if (!m_workspace->syncLoadedCanvases()) return;
+    const QString newId = m_document->duplicateCanvas(id);
+    if (!m_document->canvas(newId)) return;
+    m_workspace->activateCanvas(newId);
+    refreshCanvasBar();
+    if (m_view) m_view->setFocus();
+    updateTitle();
+}
+
+void MainWindow::onDeleteCanvas(const QString& id) {
+    if (!m_document || !m_workspace) return;
+    if (!m_document->canvas(id)) return;
+    if (m_document->canvases().size() <= 1) {
+        QMessageBox::information(this, QStringLiteral("删除画布"), QStringLiteral("至少保留一张画布。"));
+        return;
+    }
+    const CanvasData* canvas = m_document->canvas(id);
+    const QString name = canvas && !canvas->name.trimmed().isEmpty() ? canvas->name : QStringLiteral("未命名");
+    const auto choice = QMessageBox::question(
+        this, QStringLiteral("删除画布"),
+        QStringLiteral("确定删除画布“%1”吗？其内容将一并删除。").arg(name),
+        QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+    if (choice != QMessageBox::Yes) {
+        refreshCanvasBar();
+        return;
+    }
+    // 工作区负责把旧运行时收尾释放：先让文档移除画布（文档会把当前 id 指向相邻画布），
+    // 再释放旧运行时；releaseCanvas 会先切到文档当前画布再销毁。删除操作不进入节点撤销栈。
+    if (!m_document->removeCanvas(id)) {
+        refreshCanvasBar();
+        return;
+    }
+    m_workspace->releaseCanvas(id);
+    if (!m_view) {
+        const QString nextId = m_document->currentCanvasId();
+        if (!nextId.isEmpty()) m_workspace->activateCanvas(nextId);
+    }
+    refreshCanvasBar();
+    if (m_view) m_view->setFocus();
+    updateTitle();
 }
 
 void MainWindow::updateMenuStyles(bool dark) {
@@ -698,11 +785,12 @@ void MainWindow::updateWindowChrome(bool dark) {
                                  QColor(QStringLiteral("#e81123")), Qt::white, t.focusRing);
     }
 
+    // 更新状态栏：画布栏/缩放仍是状态栏内的子控件；旧的 statusFile 样式随文件名标签一起删除。
+    if (m_canvasBar) m_canvasBar->applyTheme(dark);
     if (m_statusBar) {
         m_statusBar->setStyleSheet(QStringLiteral(
             "QFrame#statusBar { background-color: %1; border: 0; border-top: 1px solid %2; }"
             "QFrame#statusBar QLabel { background: transparent; color: %3; font-size: 12px; }"
-            "QFrame#statusBar QLabel#statusFile { color: %4; font-weight: 500; }"
             "QFrame#statusBar QLabel#zoomValue { color: %4; }"
             "QToolButton#statusZoom { background: transparent; border: 0; border-radius: 6px; color: %3; font-size: 15px; padding: 0; }"
             "QToolButton#statusZoom:hover { background-color: %5; color: %4; }"
@@ -1042,6 +1130,7 @@ void MainWindow::bindCurrentCanvas() {
 
     // 记录绑定时的当前画布 id；currentCanvasChanged 用它判断是否真的切换。
     m_boundCanvasId = m_document ? m_document->currentCanvasId() : QString();
+    refreshCanvasBar();
     updateTitle();
 }
 
