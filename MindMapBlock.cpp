@@ -20,6 +20,8 @@
 #include <QTimer>
 #include <QInputMethodEvent>
 #include <QApplication>
+#include <QGuiApplication>
+#include <QInputMethod>
 #include <QClipboard>
 #include <QLineF>
 #include <QGraphicsView>
@@ -72,6 +74,36 @@ bool MindMapTextItem::cursorAtEnd() const {
 bool MindMapTextItem::cursorAtStart() const {
     QTextCursor cursor = textCursor();
     return cursor.position() == 0;
+}
+
+bool MindMapTextItem::hasActivePreedit() const {
+    QTextDocument* doc = document();
+    if (!doc) return false;
+    for (QTextBlock block = doc->begin(); block.isValid(); block = block.next()) {
+        QTextLayout* layout = block.layout();
+        if (layout && !layout->preeditAreaText().isEmpty()) return true;
+    }
+    return false;
+}
+
+void MindMapTextItem::discardPreedit() {
+    QTextDocument* doc = document();
+    if (!doc) return;
+
+    bool changed = false;
+    QTextCursor cursor(doc);
+    cursor.beginEditBlock();
+    for (QTextBlock block = doc->begin(); block.isValid(); block = block.next()) {
+        QTextLayout* layout = block.layout();
+        if (!layout || layout->preeditAreaText().isEmpty()) continue;
+        // 只清掉显示层的预编辑，不把它变成正文字符。结束编辑后由
+        // finishEdit/cancelEdit 再 reset 一次平台输入法，彻底结束组合状态。
+        layout->setPreeditArea(-1, QString());
+        layout->clearFormats();
+        changed = true;
+    }
+    cursor.endEditBlock();
+    if (changed) update();
 }
 
 bool MindMapTextItem::sceneEvent(QEvent* event) {

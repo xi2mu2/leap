@@ -68,6 +68,11 @@ public:
     // 检查光标是否在文本开头
     bool cursorAtStart() const;
 
+    // 输入法预编辑（显示在文本布局上、尚未写入正文的拼音等）检测与丢弃。
+    // 结束编辑时必须先丢弃，避免残留组合状态或把原始拼音串到下一个节点。
+    bool hasActivePreedit() const;
+    void discardPreedit();
+
     // 【新增】合并当前字符格式（用于加粗/斜体/颜色）
     void mergeCurrentCharFormat(const QTextCharFormat& format);
 

@@ -1,5 +1,6 @@
 #include "MindMapSettingsDialog.h"
 
+#include "MindMapInteractionSettings.h"
 #include "MindMapNode.h"
 #include "RainbowPaletteLibrary.h"
 #include "SettingsWidgets.h"
@@ -1272,6 +1273,34 @@ QWidget* MindMapSettingsDialog::buildThemePage() {
     hint->setWordWrap(true);
     layout->addWidget(card);
     layout->addWidget(hint);
+
+    QGridLayout* windowGrid = nullptr;
+    QWidget* windowCard = createGroupCard(QStringLiteral("窗口"), &windowGrid);
+
+    auto* windowRow = new QWidget(windowCard);
+    auto* windowRowLayout = new QHBoxLayout(windowRow);
+    windowRowLayout->setContentsMargins(0, 0, 0, 0);
+    windowRowLayout->setSpacing(8);
+    m_framelessWindowToggle = new ToggleSwitch(windowRow);
+    m_framelessWindowToggle->setObjectName(QStringLiteral("framelessWindowToggle"));
+    m_framelessWindowToggle->setAccessibleName(QStringLiteral("关闭系统标题栏"));
+    m_framelessWindowToggle->setToolTip(QStringLiteral("开启后使用自绘标题栏；重启 leap 后生效。"));
+    m_framelessWindowToggle->setCheckedInstant(
+        QSettings().value(QStringLiteral("framelessWindow"), false).toBool());
+    windowRowLayout->addWidget(m_framelessWindowToggle, 0);
+    windowRowLayout->addStretch(1);
+
+    addFormRow(windowGrid, 0, QStringLiteral("关闭系统标题栏"), windowRow,
+               QStringLiteral("开启后使用自绘标题栏，窗口控制按钮会移到顶部命令栏右侧。"
+                              "重启 leap 后生效。"));
+    // 与插件开关一致：切换即落盘，即使随后直接关闭设置窗口也不会丢失。
+    connect(m_framelessWindowToggle, &QAbstractButton::toggled, this, [](bool checked) {
+        QSettings settings;
+        settings.setValue(QStringLiteral("framelessWindow"), checked);
+        settings.sync();
+    });
+
+    layout->addWidget(windowCard);
     layout->addStretch(1);
 
     syncThemeCards();
@@ -1283,44 +1312,6 @@ QWidget* MindMapSettingsDialog::buildOperationPage() {
     auto* layout = new QVBoxLayout(page);
     layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(14);
-
-    QGridLayout* grid = nullptr;
-    QWidget* card = createGroupCard(QStringLiteral("画布"), &grid);
-
-    m_viewportMoveDuration = new QDoubleSpinBox(page);
-    m_viewportMoveDuration->setRange(0.0, 0.5);
-    m_viewportMoveDuration->setSingleStep(0.05);
-    m_viewportMoveDuration->setDecimals(2);
-    m_viewportMoveDuration->setSuffix(QStringLiteral(" 秒"));
-    m_viewportMoveDuration->setValue(
-        QSettings().value(QStringLiteral("smoothViewportDurationMs"), 200).toInt() / 1000.0);
-    addFormRow(grid, 0, QStringLiteral("平滑视野移动"), m_viewportMoveDuration,
-               QStringLiteral("0 表示关闭动画，视野立即跳转。"));
-    layout->addWidget(card);
-
-    // 小地图：显示方式决定它是否接收点击/拖拽传送。
-    QGridLayout* miniMapGrid = nullptr;
-    QWidget* miniMapCard = createGroupCard(QStringLiteral("小地图"), &miniMapGrid);
-
-    m_miniMapMode = new SegmentedControl(page);
-    m_miniMapMode->addItem(QStringLiteral("常亮"), QStringLiteral("always"));
-    m_miniMapMode->addItem(QStringLiteral("视野移动时出现"), QStringLiteral("onMove"));
-    m_miniMapMode->addItem(QStringLiteral("关闭"), QStringLiteral("off"));
-    m_miniMapMode->setCurrentData(
-        QSettings().value(QStringLiteral("minimapMode"), QStringLiteral("onMove")).toString());
-    addFormRow(miniMapGrid, 0, QStringLiteral("显示方式"), m_miniMapMode,
-               QStringLiteral("左键单击小地图可把视野传送到该处，按住拖动则跟随指针。"
-                              "常亮：始终显示，随时可用；"
-                              "视野移动时出现：滚动或缩放后短暂浮现；"
-                              "关闭：不显示小地图。"));
-
-    layout->addWidget(miniMapCard);
-
-    // ---- 导入 / 导出：三个开关，从上到下「导出保留图片 / 导入保留图片 / 记住我的选择」 ----
-    // 卡片读写的就是主窗口写的那几个 QSettings 键，两边共用一套键名，
-    // 否则设置页里关掉记忆后主窗口还会继续按旧记忆走。
-    QGridLayout* importExportGrid = nullptr;
-    QWidget* importExportCard = createGroupCard(QStringLiteral("导入 / 导出"), &importExportGrid);
 
     // 每行都是「标签 + 开关」，把开关包进一个左对齐的行容器里，
     // 否则 ToggleSwitch 会被网格拉伸成一条长轨道。
@@ -1338,6 +1329,73 @@ QWidget* MindMapSettingsDialog::buildOperationPage() {
         *outToggle = toggle;
         return row;
     };
+
+    QGridLayout* grid = nullptr;
+    QWidget* card = createGroupCard(QStringLiteral("画布"), &grid);
+
+    m_viewportMoveDuration = new QDoubleSpinBox(page);
+    m_viewportMoveDuration->setRange(0.0, 0.5);
+    m_viewportMoveDuration->setSingleStep(0.05);
+    m_viewportMoveDuration->setDecimals(2);
+    m_viewportMoveDuration->setSuffix(QStringLiteral(" 秒"));
+    m_viewportMoveDuration->setValue(
+        QSettings().value(QStringLiteral("smoothViewportDurationMs"), 200).toInt() / 1000.0);
+    addFormRow(grid, 0, QStringLiteral("平滑视野移动"), m_viewportMoveDuration,
+               QStringLiteral("0 表示关闭动画，视野立即跳转。"));
+    layout->addWidget(card);
+
+    // 节点编辑：选中后自动进入编辑。编辑态单 Enter/Tab 只退出编辑，
+    // 选中态再按一次才新建节点并继续编辑。
+    QGridLayout* autoEditGrid = nullptr;
+    QWidget* autoEditCard = createGroupCard(QStringLiteral("节点编辑"), &autoEditGrid);
+    addFormRow(autoEditGrid, 0, QStringLiteral("选中节点时自动进入编辑（多选除外）"),
+               makeToggleRow(&m_autoEditOnSelectToggle,
+                             QStringLiteral("autoEditOnSelectToggle"),
+                             QSettings().value(MindMapInteraction::autoEditOnSelectKey(), false).toBool()),
+               QStringLiteral("开启后，左键单击节点直接进入编辑；编辑中按 Enter 或 Tab 退出编辑，"
+                              "再按一次 Enter 添加同级节点、按 Tab 添加子节点，新节点进入编辑。"
+                              "多选、框选、Ctrl 点选和拖动不会触发。"));
+    layout->addWidget(autoEditCard);
+
+    // 小地图：显示方式决定它是否接收点击/拖拽传送。
+    QGridLayout* miniMapGrid = nullptr;
+    QWidget* miniMapCard = createGroupCard(QStringLiteral("小地图"), &miniMapGrid);
+
+    m_miniMapMode = new SegmentedControl(page);
+    m_miniMapMode->addItem(QStringLiteral("常亮"), QStringLiteral("always"));
+    m_miniMapMode->addItem(QStringLiteral("视野移动时出现"), QStringLiteral("onMove"));
+    m_miniMapMode->addItem(QStringLiteral("关闭"), QStringLiteral("off"));
+    m_miniMapMode->setCurrentData(
+        QSettings().value(QStringLiteral("minimapMode"), QStringLiteral("onMove")).toString());
+    addFormRow(miniMapGrid, 0, QStringLiteral("显示方式"), m_miniMapMode,
+               QStringLiteral("左键单击小地图可把视野传送到该处，按住拖动则跟随指针。"
+                              "常亮：始终显示，随时可用；"
+                              "视野移动时出现：滚动或缩放后短暂浮现；"
+                              "关闭：不显示小地图。修改后立即生效。"));
+
+    // 小地图显示方式必须即时生效，不能等“应用/确定”：否则用户只切换分段
+    // 控件就关闭窗口时，选择会被丢掉，重新打开仍看到旧值。
+    connect(m_miniMapMode, &SegmentedControl::currentChanged, this, [this]() {
+        if (!m_miniMapMode) return;
+        const QString nextMode = m_miniMapMode->currentData().toString();
+        if (nextMode.isEmpty()) return;
+        QSettings settings;
+        if (settings.value(QStringLiteral("minimapMode"), QStringLiteral("onMove")).toString()
+            == nextMode) {
+            return;
+        }
+        settings.setValue(QStringLiteral("minimapMode"), nextMode);
+        settings.sync();
+        emit miniMapModeChanged();
+    });
+
+    layout->addWidget(miniMapCard);
+
+    // ---- 导入 / 导出：三个开关，从上到下「导出保留图片 / 导入保留图片 / 记住我的选择」 ----
+    // 卡片读写的就是主窗口写的那几个 QSettings 键，两边共用一套键名，
+    // 否则设置页里关掉记忆后主窗口还会继续按旧记忆走。
+    QGridLayout* importExportGrid = nullptr;
+    QWidget* importExportCard = createGroupCard(QStringLiteral("导入 / 导出"), &importExportGrid);
 
     QSettings importExportSettings;
     addFormRow(importExportGrid, 0, QStringLiteral("导出大纲：保留图片"),
@@ -1728,6 +1786,16 @@ void MindMapSettingsDialog::restoreLevelDefaults() {
 
 void MindMapSettingsDialog::applyChanges() {
     QSettings settings;
+
+    // 窗口标题栏模式只在下次启动时重新创建窗口后生效；切换时已即时保存，
+    // 这里保留兜底，以防控件状态被程序化修改而没有走 toggled 信号。
+    if (m_framelessWindowToggle) {
+        const bool frameless = m_framelessWindowToggle->isChecked();
+        if (settings.value(QStringLiteral("framelessWindow"), false).toBool() != frameless) {
+            settings.setValue(QStringLiteral("framelessWindow"), frameless);
+        }
+    }
+
     if (m_viewportMoveDuration) {
         const int durationMs = qRound(m_viewportMoveDuration->value() * 1000.0);
         if (settings.value(QStringLiteral("smoothViewportDurationMs"), 200).toInt() != durationMs) {
@@ -1741,6 +1809,7 @@ void MindMapSettingsDialog::applyChanges() {
         if (settings.value(QStringLiteral("minimapMode"), QStringLiteral("onMove")).toString()
             != nextMode) {
             settings.setValue(QStringLiteral("minimapMode"), nextMode);
+            settings.sync();
             emit miniMapModeChanged();
         }
     }
@@ -1801,6 +1870,14 @@ void MindMapSettingsDialog::applyChanges() {
         const bool remember = m_importExportRememberToggle->isChecked();
         if (settings.value(kImportExportRememberKey, false).toBool() != remember) {
             settings.setValue(kImportExportRememberKey, remember);
+        }
+    }
+
+    // 节点编辑模式：画布在每次点击/按键时实时读取 QSettings，无需额外信号。
+    if (m_autoEditOnSelectToggle) {
+        const bool enabled = m_autoEditOnSelectToggle->isChecked();
+        if (settings.value(MindMapInteraction::autoEditOnSelectKey(), false).toBool() != enabled) {
+            settings.setValue(MindMapInteraction::autoEditOnSelectKey(), enabled);
         }
     }
 

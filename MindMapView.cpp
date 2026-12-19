@@ -10,9 +10,11 @@
 #include "MindMapIO.h"
 #include "MindMapHoverGeometry.h"
 #include "MindMapHoverTracker.h"
+#include "MindMapInteractionSettings.h"
 #include "MindMapSceneRect.h"
 #include "PerformanceMetrics.h"
 #include <QGraphicsScene>
+#include <QAction>
 #include <QMenu>
 #include <QScrollBar>
 #include <QSettings>
@@ -327,6 +329,8 @@ void MindMapView::resetStateForSceneChange() {
     invalidateHoverQueryCache();
     m_hoverTracker.clear(scene());
     resetDragState();
+    m_autoEditClickCandidate = nullptr;
+    m_autoEditClickStartPos = QPoint();
     m_isResizingNode = false;
     m_resizingNode = nullptr;
     m_resizeEdge = 0;
@@ -370,6 +374,9 @@ void MindMapView::forgetNode(MindMapNode* node) {
     if (m_clickCandidateNode == node) {
         m_clickCandidateNode = nullptr;
         m_dragCandidate = false;
+    }
+    if (m_autoEditClickCandidate == node) {
+        m_autoEditClickCandidate = nullptr;
     }
     if (m_draggedNode == node) {
         m_draggedNode = nullptr;
@@ -1119,6 +1126,51 @@ void MindMapView::copySelectedNodesToClipboard() {
     }
 }
 
+bool MindMapView::copySelectionForClipboard() {
+    if (!scene() || MindMapNode::findEditingNode(scene())) return false;
+
+    // 多选与单选的剪贴板格式沿用各自原来的行为；节点右键菜单和 Ctrl+C 共用这里。
+    if (selectedNodeCount() > 1) {
+        copySelectedNodesToClipboard();
+        return true;
+    }
+    for (auto* item : scene()->items()) {
+        if (auto* node = dynamic_cast<MindMapNode*>(item)) {
+            if (node->isNodeSelected() && !node->isEditing()) {
+                MindMapNode::s_clipboardData = MindMapIO::serialize(node, QStringLiteral("clipboard"));
+                MindMapNode::s_hasClipboard = true;
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+bool MindMapView::cutSelectionForClipboard() {
+    if (!scene() || MindMapNode::findEditingNode(scene())) return false;
+
+    if (selectedNodeCount() > 1) {
+        copySelectedNodesToClipboard();
+        deleteSelectedNodes();
+        return true;
+    }
+    for (auto* item : scene()->items()) {
+        if (auto* node = dynamic_cast<MindMapNode*>(item)) {
+            if (!node->isNodeSelected() || node->isEditing()) continue;
+            MindMapNode::s_clipboardData = MindMapIO::serialize(node, QStringLiteral("clipboard"));
+            MindMapNode::s_hasClipboard = true;
+            if (!node->parentNode()) return false;
+            if (MindMapNode::s_undoStack) {
+                MindMapNode::s_undoStack->push(new RemoveNodeCommand(node, scene()));
+            } else {
+                deleteSelectedNodes();
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
 void MindMapView::pasteMultiClipboardTo(MindMapNode* targetNode) {
     if (!targetNode || s_multiClipboardData.isEmpty() || !scene()) return;
 
@@ -1648,12 +1700,44 @@ void MindMapView::resetDragState() {
     viewport()->setCursor(Qt::ArrowCursor);
 }
 
+void MindMapView::recordAutoEditClickCandidate(MindMapNode* node, const QPoint& pressViewportPos) {
+    if (!node || node->isEditing() || !MindMapInteraction::autoEditOnSelectEnabled()) {
+        m_autoEditClickCandidate = nullptr;
+        return;
+    }
+    m_autoEditClickCandidate = node;
+    m_autoEditClickStartPos = pressViewportPos;
+}
+
+void MindMapView::maybeAutoEditAfterClick(const QPoint& releaseViewportPos) {
+    MindMapNode* node = m_autoEditClickCandidate;
+    m_autoEditClickCandidate = nullptr;
+    if (!node || !MindMapInteraction::autoEditOnSelectEnabled()) return;
+    if (!MindMapNode::isLive(node) || !node->scene() || node->isEditing()) return;
+    if (!scene() || MindMapNode::findEditingNode(scene())) return;
+    if (selectedNodeCount() != 1 || !node->isNodeSelected()) return;
+    if (QLineF(m_autoEditClickStartPos, releaseViewportPos).length()
+        >= QApplication::startDragDistance()) {
+        return;
+    }
+    node->startEdit();
+}
+
+void MindMapView::startEditingNewSelection(MindMapNode* previousNode) {
+    if (!MindMapInteraction::autoEditOnSelectEnabled()) return;
+    MindMapNode* next = firstSelectedNode();
+    if (!next || next == previousNode || !next->isNodeSelected() || next->isEditing()) return;
+    next->startEdit();
+}
+
 void MindMapView::mousePressEvent(QMouseEvent* event) {
     frameLog().noteInput();
     stopViewportAnimation();
     invalidateHoverQueryCache();
     // 上一次连线模式刚完成时吞掉紧跟而来的双击，这里任何新按下都复位。
     m_linkJustCompleted = false;
+    // 任何新的鼠标按下都作废上一次未消费的点击候选项。
+    m_autoEditClickCandidate = nullptr;
     // 右键取消端点拖动的标志只对紧跟的那次 contextMenuEvent 有效，
     // 任何新按下都先清掉（防平台跳过菜单事件后标志滞留误吞下一次菜单）。
     m_endpointDragRightCancel = false;
@@ -1888,6 +1972,7 @@ void MindMapView::mousePressEvent(QMouseEvent* event) {
             // relayoutKeepingViewport() 把内容钉在原位，这里再拿重排前的
             // 场景点去 centerOn 只会把视野二次推走。
             resetDragState();
+            recordAutoEditClickCandidate(targetNode, event->pos());
             event->accept();
             return;
         }
@@ -2075,6 +2160,8 @@ void MindMapView::mousePressEvent(QMouseEvent* event) {
             const QPointF pa = a->scenePos(), pb = b->scenePos();
             return pa.y() == pb.y() ? pa.x() < pb.x() : pa.y() < pb.y();
         });
+        // 只记录，松开时再确认这一次到底是点击还是拖动。
+        recordAutoEditClickCandidate(clickedNode, event->pos());
     }
 
     // 点击空白位置：清除所有节点的块选中状态
@@ -2099,6 +2186,7 @@ void MindMapView::mousePressEvent(QMouseEvent* event) {
     }
 
     // 其他情况，让事件正常传递
+    if (clickedNode) recordAutoEditClickCandidate(clickedNode, event->pos());
     QGraphicsView::mousePressEvent(event);
 }
 
@@ -2294,6 +2382,8 @@ void MindMapView::mouseMoveEvent(QMouseEvent* event) {
         if (dist >= QApplication::startDragDistance()) {
             // 超过阈值，真正启动拖拽
             m_isDraggingNode = true;
+            // 已经变成拖动，松开时不能再被当成点击去进入编辑。
+            m_autoEditClickCandidate = nullptr;
             m_dragStartPos = mapToScene(m_dragCandidateStartViewportPos);
 
             // 取消任何Item的鼠标抓取，让View完全接管
@@ -2741,12 +2831,30 @@ void MindMapView::mouseReleaseEvent(QMouseEvent* event) {
             m_clickCandidateNode = nullptr;
         }
         m_draggedNode = nullptr;
+        maybeAutoEditAfterClick(event->pos());
         event->accept();
         return;
     }
 
     // 非候选状态下的release，重置双击记录
     QGraphicsView::mouseReleaseEvent(event);
+    maybeAutoEditAfterClick(event->pos());
+}
+
+bool MindMapView::event(QEvent* event) {
+    // 选中即编辑模式下 Tab 由 QGraphicsView::event 先交给场景（编辑态用于退出
+    // 编辑），再回退到焦点导航创建子节点。自动重复必须在这里吞掉：第一次按下
+    // 退出编辑后，后续重复事件不能被当成新的 Tab 去连建子节点。
+    if (event->type() == QEvent::KeyPress) {
+        auto* keyEvent = static_cast<QKeyEvent*>(event);
+        if (MindMapInteraction::autoEditOnSelectEnabled()
+            && keyEvent->isAutoRepeat()
+            && MindMapInteraction::isPlainEnterOrTab(keyEvent->key(), keyEvent->modifiers())) {
+            event->accept();
+            return true;
+        }
+    }
+    return QGraphicsView::event(event);
 }
 
 void MindMapView::keyPressEvent(QKeyEvent* event) {
@@ -2763,6 +2871,7 @@ void MindMapView::keyPressEvent(QKeyEvent* event) {
         event->accept();
         return;
     }
+
     if (event->modifiers() & Qt::ControlModifier) {
         if (event->key() == Qt::Key_A && !MindMapNode::findEditingNode(scene())) {
             if (scene()) {
@@ -2805,45 +2914,18 @@ void MindMapView::keyPressEvent(QKeyEvent* event) {
         case Qt::Key_C: {
             auto* editingNode = MindMapNode::findEditingNode(scene());
             if (editingNode) break;
-            if (selectedNodeCount() > 1) {
-                copySelectedNodesToClipboard();
+            if (copySelectionForClipboard()) {
                 event->accept();
                 return;
-            }
-            for (auto* item : scene()->items()) {
-                if (auto* node = dynamic_cast<MindMapNode*>(item)) {
-                    if (node->isNodeSelected() && !node->isEditing()) {
-                        MindMapNode::s_clipboardData = MindMapIO::serialize(node, "clipboard");
-                        MindMapNode::s_hasClipboard = true;
-                        event->accept();
-                        return;
-                    }
-                }
             }
             break;
         }
         case Qt::Key_X: {
             auto* editingNode = MindMapNode::findEditingNode(scene());
             if (editingNode) break;
-            if (selectedNodeCount() > 1) {
-                copySelectedNodesToClipboard();
-                deleteSelectedNodes();
+            if (cutSelectionForClipboard()) {
                 event->accept();
                 return;
-            }
-            for (auto* item : scene()->items()) {
-                if (auto* node = dynamic_cast<MindMapNode*>(item)) {
-                    if (node->isNodeSelected() && !node->isEditing()) {
-                        MindMapNode::s_clipboardData = MindMapIO::serialize(node, "clipboard");
-                        MindMapNode::s_hasClipboard = true;
-                        if (node->parentNode() && MindMapNode::s_undoStack && scene()) {
-                            MindMapNode::s_undoStack->push(new RemoveNodeCommand(node, scene()));
-                            event->accept();
-                            return;
-                        }
-                        break;
-                    }
-                }
             }
             break;
         }
@@ -3050,10 +3132,13 @@ void MindMapView::keyPressEvent(QKeyEvent* event) {
             for (auto* item : scene()->items()) {
                 if (auto* node = dynamic_cast<MindMapNode*>(item)) {
                     if (node->isNodeSelected() && !node->isEditing()) {
+                        const bool autoContinue = MindMapInteraction::autoEditOnSelectEnabled()
+                            && MindMapInteraction::isPlainEnterOrTab(event->key(), event->modifiers());
                         node->handleKeyPress(event);
                         if (event->key() == Qt::Key_Tab) emit guideChildCreated();
                         if (event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter) emit guideSiblingCreated();
                         if (event->key() == Qt::Key_Space) emit guideEditingStarted();
+                        if (autoContinue) startEditingNewSelection(node);
                         event->accept();  // 【关键修复】阻止 Qt 默认焦点导航
                         return;
                     }
@@ -3065,8 +3150,45 @@ void MindMapView::keyPressEvent(QKeyEvent* event) {
     QGraphicsView::keyPressEvent(event);
 }
 
-// 右键菜单：只服务选中的关系连线（箭头方向/标签/弯度/端点/删除）。
-// 右键拖动平移后松手不弹菜单（m_rightDragReported 在拖动超阈值时置位）。
+// 节点菜单常驻，不依赖“选中即编辑”开关；但节点处于编辑态时不出菜单，
+// 把右键留给文本项自己的复制/剪切/粘贴菜单。
+void MindMapView::showNodeContextMenu(const QPoint& globalPos) {
+    const QVector<MindMapNode*> nodes = selectedNodes();
+    bool canCopy = false;
+    bool canModify = false;
+    for (MindMapNode* node : nodes) {
+        if (!node) continue;
+        canCopy = true;
+        if (node->parentNode()) canModify = true;
+    }
+
+    QMenu menu(this);
+    menu.setStyleSheet(QStringLiteral(
+        "QMenu { background-color: #ffffff; border: 1px solid #dadce0; border-radius: 8px; padding: 6px; }"
+        "QMenu::item { padding: 8px 24px; border-radius: 4px; color: #3c4043; }"
+        "QMenu::item:selected { background-color: #e8f0fe; color: #1a73e8; }"));
+    QAction* copyAction = menu.addAction(QStringLiteral("复制"));
+    QAction* cutAction = menu.addAction(QStringLiteral("剪切"));
+    QAction* deleteAction = menu.addAction(QStringLiteral("删除"));
+    copyAction->setObjectName(QStringLiteral("nodeMenuCopy"));
+    cutAction->setObjectName(QStringLiteral("nodeMenuCut"));
+    deleteAction->setObjectName(QStringLiteral("nodeMenuDelete"));
+    copyAction->setEnabled(canCopy);
+    cutAction->setEnabled(canModify);
+    deleteAction->setEnabled(canModify);
+
+    QAction* chosen = menu.exec(globalPos);
+    if (chosen == copyAction) {
+        copySelectionForClipboard();
+    } else if (chosen == cutAction) {
+        cutSelectionForClipboard();
+    } else if (chosen == deleteAction) {
+        deleteSelectedNodes();
+    }
+}
+
+// 右键菜单：关系连线优先，其次是节点级菜单；图片/公式与编辑中的文本仍走基类
+// 分发给图元自己的菜单。右键拖动平移后松手不弹菜单（m_rightDragReported 置位）。
 void MindMapView::contextMenuEvent(QContextMenuEvent* event) {
     // 端点拖动被右键取消后紧跟的菜单事件：吞掉，不弹菜单。
     if (m_endpointDragRightCancel) {
@@ -3100,6 +3222,39 @@ void MindMapView::contextMenuEvent(QContextMenuEvent* event) {
         event->accept();
         return;
     }
+    // 节点右键：目标节点处于编辑态时不弹出节点菜单，留给文本项自己的菜单。
+    QGraphicsItem* topItem = itemAt(event->pos());
+    if (topItem) {
+        const bool onMedia = dynamic_cast<MindMapImageItem*>(topItem)
+            || dynamic_cast<FormulaPixmapItem*>(topItem);
+        MindMapNode* targetNode = nullptr;
+        if (!onMedia) {
+            for (QGraphicsItem* item = topItem; item; item = item->parentItem()) {
+                if ((targetNode = dynamic_cast<MindMapNode*>(item))) break;
+            }
+        }
+        if (targetNode) {
+            if (targetNode->isEditing()) {
+                QGraphicsView::contextMenuEvent(event);
+                return;
+            }
+            MindMapNode* editingNode = MindMapNode::findEditingNode(scene());
+            if (editingNode && editingNode != targetNode) {
+                // 另一个节点正在编辑：先提交它（finishEdit 内部丢弃未提交预编辑），
+                // 再单独选中右键目标，最后弹节点菜单。目标不进入编辑。
+                editingNode->finishEdit(false);
+                clearNodeSelection();
+                targetNode->setNodeSelected(true);
+            } else if (!targetNode->isNodeSelected()) {
+                clearNodeSelection();
+                targetNode->setNodeSelected(true);
+            }
+            showNodeContextMenu(event->globalPos());
+            event->accept();
+            return;
+        }
+    }
+
     // 其余情况必须交回基类：QGraphicsView::contextMenuEvent 才会把视图级的
     // QContextMenuEvent 翻译成 QGraphicsSceneContextMenuEvent 派发给场景图元，
     // 图片(MindMapImageItem)与公式(FormulaPixmapItem)的右键菜单都依赖这一步。
@@ -3136,6 +3291,9 @@ bool MindMapView::focusNextPrevChild(bool next) {
                 QKeyEvent tabEvent(QEvent::KeyPress, Qt::Key_Tab, Qt::NoModifier);
                 node->handleKeyPress(&tabEvent);
                 emit guideChildCreated();
+                if (MindMapInteraction::autoEditOnSelectEnabled()) {
+                    startEditingNewSelection(node);
+                }
                 return true;  // 返回true阻止默认焦点导航
             }
         }

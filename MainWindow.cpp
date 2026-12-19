@@ -1,6 +1,10 @@
 #include "MainWindow.h"
 #include "UiColors.h"
+#include "UiIcon.h"
+#include "UiTheme.h"
 #include "LeapVersion.h"
+#include "WindowCaptionButton.h"
+#include <QWKWidgets/widgetwindowagent.h>
 #include <QQueue>
 #include <functional>
 #include <utility>
@@ -44,6 +48,7 @@ bool UiColors::s_isDark = false;
 #include <QDateTime>
 #include <QDebug>
 #include <QToolButton>
+#include <QAbstractButton>
 #include <QMenu>
 #include <QPainter>
 #include <QImage>
@@ -52,8 +57,11 @@ bool UiColors::s_isDark = false;
 #include <QPageSize>
 #include <QSvgGenerator>
 #include <QSettings>
+#include <QSignalBlocker>
 #include <QStyleHints>
 #include <QGuiApplication>
+#include <QScreen>
+#include <QWindow>
 #include <QTimer>
 #include <QDialog>
 #include <QPlainTextEdit>
@@ -170,7 +178,7 @@ static QFrame* createVSeparator() {
     QFrame* line = new QFrame();
     line->setFrameShape(QFrame::VLine);
     line->setFrameShadow(QFrame::Plain);
-    line->setFixedHeight(30);
+    line->setFixedHeight(22);
     return line;
 }
 
@@ -196,6 +204,13 @@ static QRectF subtreeSceneRect(MindMapNode* node) {
 MainWindow::MainWindow(QWidget* parent)
     : QWidget(parent), m_undoStack(new QUndoStack(this)) {
 
+    // 只有用户主动关闭系统标题栏时才启用 QWindowKit。默认保留系统标题栏，
+    // 避免不熟悉自绘标题栏的用户失去系统原生的拖动、吸附和多显示器行为。
+    if (QSettings().value(QStringLiteral("framelessWindow"), false).toBool()) {
+        m_windowAgent = new QWK::WidgetWindowAgent(this);
+        m_windowAgent->setup(this);
+    }
+
     MindMapNode::setUndoStack(m_undoStack);
 
     m_scene = new QGraphicsScene(this);
@@ -220,315 +235,7 @@ MainWindow::MainWindow(QWidget* parent)
     mainLayout->setContentsMargins(0, 0, 0, 0);
     mainLayout->setSpacing(0);
 
-    // ========== 精致化工具栏 ==========
-    m_toolbar = new QFrame(this);
-    m_toolbar->setFixedHeight(58);
-    m_toolbar->setStyleSheet(
-        "QFrame {"
-        "  background-color: " + UiColors::BG_TOOLBAR().name() + ";"
-        "  border-bottom: 1px solid " + UiColors::BORDER_BOTTOM().name() + ";"
-        "}"
-        );
-
-    m_toolbarLayout = new QHBoxLayout(m_toolbar);
-    m_toolbarLayout->setContentsMargins(14, 4, 14, 4);
-    m_toolbarLayout->setSpacing(6);
-
-    // --- 1. 未保存状态指示器（橙色圆点）---
-    QLabel* modifiedIndicator = new QLabel();
-    modifiedIndicator->setFixedSize(10, 10);
-    modifiedIndicator->setStyleSheet(
-        "QLabel {"
-        "  background-color: " + UiColors::MODIFIED_INDICATOR().name() + ";"
-        "  border-radius: 5px;"
-        "}"
-        );
-    connect(m_undoStack, &QUndoStack::cleanChanged, this, [modifiedIndicator](bool clean) {
-        modifiedIndicator->setVisible(!clean);
-    });
-    modifiedIndicator->setVisible(!m_undoStack->isClean());
-    m_toolbarLayout->addWidget(modifiedIndicator);
-
-    // --- 2. leap 品牌标识（可点击，显示关于）---
-    QToolButton* brandBtn = new QToolButton();
-    brandBtn->setText("leap");
-    brandBtn->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
-    brandBtn->setFixedHeight(36);
-    brandBtn->setCursor(Qt::PointingHandCursor);
-    brandBtn->setStyleSheet(
-        "QToolButton {"
-        "  background-color: transparent;"
-        "  border: 1px solid transparent;"
-        "  border-radius: 9px;"
-        "  color: #1a73e8;"
-        "  font-size: 16px;"
-        "  font-weight: 700;"
-        "  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;"
-        "  padding: 5px 10px;"
-        "}"
-        "QToolButton:hover {"
-        "  background-color: #eff6ff;"
-        "  border-color: #bfdbfe;"
-        "}"
-        );
-    connect(brandBtn, &QToolButton::clicked, this, &MainWindow::onAbout);
-    m_toolbarLayout->addWidget(brandBtn);
-    m_toolbarLayout->addSpacing(4);
-
-    // --- 3. 保存按钮 ---
-    IconTextButton* saveBtn = new IconTextButton("save", "保存", 22, 10);
-    connect(saveBtn, &QToolButton::clicked, this, &MainWindow::onSave);
-    m_toolbarLayout->addWidget(saveBtn);
-
-    // --- 4. 文件下拉 ---
-    IconTextButton* fileBtn = new IconTextButton("file", "文件", 22, 10);
-    fileBtn->setPopupMode(QToolButton::InstantPopup);
-
-    QMenu* fileMenu = new QMenu(fileBtn);
-    // 【新增】提成成员，插件通过 LeapHost::addFileMenuAction 往里加菜单项
-    m_fileMenu = fileMenu;
-    fileMenu->setStyleSheet(
-        "QMenu {"
-        "  background-color: #ffffff;"
-        "  border: 1px solid #dadce0;"
-        "  border-radius: 8px;"
-        "  padding: 6px;"
-        "}"
-        "QMenu::item {"
-        "  padding: 8px 24px;"
-        "  border-radius: 4px;"
-        "  color: #3c4043;"
-        "}"
-        "QMenu::item:selected {"
-        "  background-color: #e8f0fe;"
-        "  color: #1a73e8;"
-        "}"
-        );
-    fileMenu->addAction("新建", this, &MainWindow::onNew);
-    fileMenu->addAction("打开", this, &MainWindow::onOpen);
-    fileMenu->addAction("另存为", this, &MainWindow::onSaveAs);
-    fileMenu->addSeparator();
-    QMenu* exportSubMenu = fileMenu->addMenu("导出");
-    m_exportSubMenu = exportSubMenu;
-    exportSubMenu->setStyleSheet(fileMenu->styleSheet());
-    exportSubMenu->addAction("导出 PNG", this, &MainWindow::onExportPng);
-    exportSubMenu->addAction("导出 PDF", this, &MainWindow::onExportPdf);
-    exportSubMenu->addAction("导出 SVG", this, &MainWindow::onExportSvg);
-    exportSubMenu->addAction("导出 PPT", this, &MainWindow::onExportPpt);
-    exportSubMenu->addAction(QStringLiteral("导出大纲"), this, &MainWindow::onExportOutline);
-    exportSubMenu->addAction(QStringLiteral("导出 Mermaid"), this, &MainWindow::onExportMermaid);
-    QMenu* importSubMenu = fileMenu->addMenu("导入");
-    importSubMenu->setStyleSheet(fileMenu->styleSheet());
-    importSubMenu->setToolTipsVisible(true);
-    importSubMenu->addAction(QStringLiteral("Mermaid"), this, &MainWindow::onImportMermaid);
-    importSubMenu->addAction(QStringLiteral("大纲(.md)"), this, &MainWindow::onImportOutline);
-    fileBtn->setMenu(fileMenu);
-
-    m_toolbarLayout->addWidget(fileBtn);
-
-    QFrame* sep1 = createVSeparator();
-    m_toolbarLayout->addWidget(sep1);
-
-    // --- 5. 撤销/恢复（修复：改为 IconTextButton，支持主题切换和文字标签）---
-    m_undoBtn = new IconTextButton("undo", "撤销", 22, 10);
-    m_redoBtn = new IconTextButton("redo", "恢复", 22, 10);
-    m_undoBtn->setToolTip("撤销 (Ctrl+Z)");
-    m_redoBtn->setToolTip("恢复 (Ctrl+Y)");
-    m_undoBtn->setEnabled(false);
-    m_redoBtn->setEnabled(false);
-
-    connect(m_undoStack, &QUndoStack::canUndoChanged, m_undoBtn, &QToolButton::setEnabled);
-    connect(m_undoStack, &QUndoStack::canRedoChanged, m_redoBtn, &QToolButton::setEnabled);
-
-    connect(m_undoBtn, &QToolButton::clicked, this, [this]() {
-        m_undoStack->undo();
-        m_view->setFocus();
-    });
-    connect(m_redoBtn, &QToolButton::clicked, this, [this]() {
-        m_undoStack->redo();
-        m_view->setFocus();
-    });
-
-    // 统一快捷键与顶部按钮：避免文本编辑控件接管 Ctrl+Z/Ctrl+Y，
-    // 导致只能撤销 QTextDocument 的局部修改而不能撤销全局命令栈。
-    auto* undoShortcut = new QShortcut(QKeySequence(QStringLiteral("Ctrl+Z")), this);
-    auto* redoShortcut = new QShortcut(QKeySequence(QStringLiteral("Ctrl+Y")), this);
-    undoShortcut->setContext(Qt::ApplicationShortcut);
-    redoShortcut->setContext(Qt::ApplicationShortcut);
-    connect(undoShortcut, &QShortcut::activated, this, [this]() {
-        if (!m_undoStack || !m_undoStack->canUndo()) return;
-        m_undoStack->undo();
-        if (m_view) m_view->setFocus();
-    });
-    connect(redoShortcut, &QShortcut::activated, this, [this]() {
-        if (!m_undoStack || !m_undoStack->canRedo()) return;
-        m_undoStack->redo();
-        if (m_view) m_view->setFocus();
-    });
-
-    m_toolbarLayout->addWidget(m_undoBtn);
-    m_toolbarLayout->addWidget(m_redoBtn);
-
-    QFrame* sep2 = createVSeparator();
-    m_toolbarLayout->addWidget(sep2);
-
-    // --- 6. 插入图片/公式 ---
-    QVBoxLayout* insertGroupLayout = new QVBoxLayout();
-    insertGroupLayout->setContentsMargins(0, 0, 0, 0);
-    insertGroupLayout->setSpacing(0);
-    insertGroupLayout->setAlignment(Qt::AlignCenter);
-
-    QHBoxLayout* insertBtnsLayout = new QHBoxLayout();
-    insertBtnsLayout->setContentsMargins(0, 0, 0, 0);
-    insertBtnsLayout->setSpacing(2);
-
-    IconTextButton* insertImgBtn = new IconTextButton("image", "图片", 22, 10);
-    // 【修复】保存公式按钮指针，用于主题切换时更新图标
-    m_formulaBtn = new IconTextButton("formula", "公式", 22, 10);
-    insertImgBtn->setToolTip("插入图片 (Ctrl+Shift+I)");
-    m_formulaBtn->setToolTip("插入公式 (Ctrl+Shift+F)");
-
-    QPushButton* hiddenImgBtn = new QPushButton(this);
-    hiddenImgBtn->hide();
-    m_view->setInsertImageButton(hiddenImgBtn);
-
-    connect(insertImgBtn, &QToolButton::clicked, this, &MainWindow::onInsertImage);
-    connect(m_formulaBtn, &QToolButton::clicked, this, &MainWindow::onInsertFormula);
-
-    insertBtnsLayout->addWidget(insertImgBtn);
-    insertBtnsLayout->addWidget(m_formulaBtn);
-    insertGroupLayout->addLayout(insertBtnsLayout);
-
-    QWidget* insertGroupWidget = new QWidget();
-    insertGroupWidget->setLayout(insertGroupLayout);
-    m_toolbarLayout->addWidget(insertGroupWidget);
-
-    QFrame* sepNode = createVSeparator();
-    m_toolbarLayout->addWidget(sepNode);
-
-    // --- 【新增】同级节点 / 子节点按钮（始终显示）---
-    m_addSiblingBtn = new IconTextButton("sibling", "同级", 22, 10);
-    m_addChildBtn = new IconTextButton("child", "子节点", 22, 10);
-    m_addSummaryBtn = new IconTextButton("summary", "概要", 22, 10);
-    m_addLinkBtn = new IconTextButton("link", "连线", 22, 10);
-    m_addSiblingBtn->setToolTip("添加同级节点 (Enter)");
-    m_addChildBtn->setToolTip("添加子节点 (Tab)");
-    m_addSummaryBtn->setToolTip("为选中的多个节点添加概要");
-    m_addLinkBtn->setToolTip("选中一个节点后点击进入连线模式；选中两个节点直接建立双向连线");
-    connect(m_addSiblingBtn, &QToolButton::clicked, this, &MainWindow::onAddSibling);
-    connect(m_addChildBtn, &QToolButton::clicked, this, &MainWindow::onAddChild);
-    connect(m_addSummaryBtn, &QToolButton::clicked, this, &MainWindow::onAddSummary);
-    connect(m_addLinkBtn, &QToolButton::clicked, this, &MainWindow::onAddLink);
-    m_toolbarLayout->addWidget(m_addSiblingBtn);
-    m_toolbarLayout->addWidget(m_addChildBtn);
-    m_toolbarLayout->addWidget(m_addSummaryBtn);
-    m_toolbarLayout->addWidget(m_addLinkBtn);
-    // 连线按钮的可用态跟随节点选中集合（0/≥3 禁用，1/2 启用）。
-    connect(m_view, &MindMapView::nodeSelectionChanged, this, &MainWindow::updateAddLinkButtonState);
-    updateAddLinkButtonState();
-
-    // --- 【新增】整理按钮 ---
-    // 整理功能保留，但入口仅使用 Ctrl+Shift+A。
-
-    // --- 【新增】插件开关按钮 ---
-    // 插件入口统一收在左侧可滚动侧边栏里（不考虑工具栏容量），
-    // 这个按钮只负责开关侧边栏；没有加载到任何插件时隐藏。
-    m_pluginToggleBtn = new IconTextButton("plugin", "插件", 22, 10);
-    m_pluginToggleBtn->setCheckable(true);
-    m_pluginToggleBtn->setToolTip("显示或隐藏插件侧边栏");
-    connect(m_pluginToggleBtn, &QToolButton::toggled, this, [this](bool checked) {
-        setPluginSidebarVisible(checked);
-    });
-    m_pluginToggleBtn->setVisible(false);
-    m_toolbarLayout->addWidget(m_pluginToggleBtn);
-
-    m_toolbarLayout->addStretch();
-
-    // --- 7. 帮助 ---
-    IconTextButton* helpBtn = new IconTextButton("help", "帮助", 22, 10);
-    connect(helpBtn, &QToolButton::clicked, this, &MainWindow::onHelp);
-
-    // --- 8. 深色模式切换 ---
-    // 主题切换移入设置中心。
-
-    // ========== 【新增】编辑按钮组（初始隐藏，插入到stretch之前）==========
-    // 移除之前添加的helpBtn和themeBtn，稍后重新添加
-
-    // 创建编辑按钮
-    m_editBtnSeparator = createVSeparator();
-    m_editBtnSeparator->setVisible(false);
-
-    m_boldBtn = new IconTextButton("bold", "加粗", 18, 9);
-    m_italicBtn = new IconTextButton("italic", "斜体", 18, 9);
-    m_underlineBtn = new IconTextButton("underline", "下划线", 18, 9);
-    m_colorBtn = new IconTextButton("color", "颜色", 18, 9);
-    m_highlightBtn = new IconTextButton("highlight", "高亮", 18, 9);
-    m_highlightDropBtn = new QToolButton(this);
-    auto* highlightDropBtn = m_highlightDropBtn;
-    highlightDropBtn->setArrowType(Qt::DownArrow);
-    highlightDropBtn->setFixedSize(16, 28);
-    highlightDropBtn->setToolTip("选择高亮颜色");
-    highlightDropBtn->setVisible(false);
-    m_alignLeftBtn = new IconTextButton("align-left", "左对齐", 18, 9);
-    m_alignCenterBtn = new IconTextButton("align-center", "居中", 18, 9);
-    m_alignRightBtn = new IconTextButton("align-right", "右对齐", 18, 9);
-    m_alignJustifyBtn = new IconTextButton("align-justify", "两端对齐", 18, 9);
-    m_doneBtn = new IconTextButton("check", "完成", 18, 9);
-
-    m_boldBtn->setVisible(false);
-    m_italicBtn->setVisible(false);
-    m_underlineBtn->setVisible(false);
-    m_colorBtn->setVisible(false);
-    m_highlightBtn->setVisible(false);
-    m_alignLeftBtn->setVisible(false);
-    m_alignCenterBtn->setVisible(false);
-    m_alignRightBtn->setVisible(false);
-    m_alignJustifyBtn->setVisible(false);
-    m_doneBtn->setVisible(false);
-
-    m_boldBtn->setToolTip("加粗 (Ctrl+B)");
-    m_italicBtn->setToolTip("斜体 (Ctrl+I)");
-    m_underlineBtn->setToolTip("下划线 (Ctrl+U)");
-    m_colorBtn->setToolTip("文字颜色");
-    m_highlightBtn->setToolTip("文字高亮");
-    m_alignLeftBtn->setToolTip("左对齐 (Ctrl+L)");
-    m_alignCenterBtn->setToolTip("居中对齐 (Ctrl+E)");
-    m_alignRightBtn->setToolTip("右对齐 (Ctrl+R)");
-    m_alignJustifyBtn->setToolTip("两端对齐 (Ctrl+J)");
-    m_doneBtn->setToolTip("完成编辑 (Enter)");
-
-    connect(m_boldBtn, &QToolButton::clicked, this, &MainWindow::onBold);
-    connect(m_italicBtn, &QToolButton::clicked, this, &MainWindow::onItalic);
-    connect(m_underlineBtn, &QToolButton::clicked, this, &MainWindow::onUnderline);
-    connect(m_colorBtn, &QToolButton::clicked, this, &MainWindow::onTextColor);
-    connect(m_highlightBtn, &QToolButton::clicked, this, &MainWindow::onHighlight);
-    connect(highlightDropBtn, &QToolButton::clicked, this, &MainWindow::onHighlightColorRequested);
-    m_highlightBtn->setAccentColor(m_highlightColor);
-    connect(m_alignLeftBtn, &QToolButton::clicked, this, &MainWindow::onAlignLeft);
-    connect(m_alignCenterBtn, &QToolButton::clicked, this, &MainWindow::onAlignCenter);
-    connect(m_alignRightBtn, &QToolButton::clicked, this, &MainWindow::onAlignRight);
-    connect(m_alignJustifyBtn, &QToolButton::clicked, this, &MainWindow::onAlignJustify);
-    connect(m_doneBtn, &QToolButton::clicked, this, [this]() {
-        if (auto* editingNode = MindMapNode::findEditingNode(m_scene)) {
-            editingNode->finishEdit();
-        }
-    });
-
-    // 添加编辑按钮到布局
-    m_toolbarLayout->addWidget(m_editBtnSeparator);
-    m_toolbarLayout->addWidget(m_boldBtn);
-    m_toolbarLayout->addWidget(m_italicBtn);
-    m_toolbarLayout->addWidget(m_underlineBtn);
-    m_toolbarLayout->addWidget(m_highlightBtn);
-    m_toolbarLayout->addWidget(highlightDropBtn);
-    m_toolbarLayout->addWidget(m_doneBtn);
-
-    // 重新添加help和theme按钮
-    m_toolbarLayout->addWidget(helpBtn);
-    auto* settingsBtn = new IconTextButton("settings", "设置", 22, 10);
-    settingsBtn->setToolTip("打开设置");
-    connect(settingsBtn, &QToolButton::clicked, this, &MainWindow::onSettings);
-    m_toolbarLayout->addWidget(settingsBtn);
+    setupToolbar();
 
     // ========== 组装主布局 ==========
     setupPluginSidebar();
@@ -543,6 +250,8 @@ MainWindow::MainWindow(QWidget* parent)
         contentRow->addWidget(m_view, 1);
         mainLayout->addLayout(contentRow, 1);
     }
+    setupStatusBar();
+    mainLayout->addWidget(m_statusBar);
     setLayout(mainLayout);
 
     m_floatingEditToolbar = new FloatingEditToolbar(this);
@@ -553,12 +262,25 @@ MainWindow::MainWindow(QWidget* parent)
     connect(m_floatingEditToolbar, &FloatingEditToolbar::highlightColorRequested, this, &MainWindow::onHighlightColorRequested);
     connect(m_floatingEditToolbar, &FloatingEditToolbar::alignLeftRequested, this, &MainWindow::onAlignLeft);
     connect(m_floatingEditToolbar, &FloatingEditToolbar::alignRightRequested, this, &MainWindow::onAlignRight);
+    connect(m_floatingEditToolbar, &FloatingEditToolbar::doneRequested, this, [this]() {
+        if (auto* editingNode = MindMapNode::findEditingNode(m_scene)) {
+            editingNode->finishEdit();
+        }
+    });
 
     setAcceptDrops(true);
 
     checkEULA();
 
-    resize(1400, 900);
+    // 默认窗口铺满主屏工作区。窗口外框的最终尺寸会在首次显示后扣除
+    // 系统标题栏/边框再确定，见 showEvent()；这里先给一个与工作区一致的初值。
+    if (const QScreen* screen = QGuiApplication::primaryScreen()) {
+        const QRect workArea = screen->availableGeometry();
+        resize(workArea.width(), workArea.height());
+        move(workArea.left(), workArea.top());
+    } else {
+        resize(1400, 900);
+    }
     onNew();
     m_view->updateInsertImageButtonState();
     m_view->setFocus();
@@ -578,24 +300,6 @@ MainWindow::MainWindow(QWidget* parent)
     m_arrangeShortcut = new QShortcut(QKeySequence("Ctrl+Shift+A"), this);
     connect(m_arrangeShortcut, &QShortcut::activated, this, &MainWindow::onArrange);
 
-    // 【优化】创建缩放指示器（右下角浮动）
-    m_zoomLabel = new QLabel("70%", this);
-    m_zoomLabel->setAlignment(Qt::AlignCenter);
-    m_zoomLabel->setStyleSheet(
-        "QLabel {"
-        "  background-color: rgba(255, 255, 255, 0.9);"
-        "  border: 1px solid #dadce0;"
-        "  border-radius: 12px;"
-        "  color: #5f6368;"
-        "  font-size: 11px;"
-        "  font-weight: 500;"
-        "  padding: 4px 10px;"
-        "}"
-    );
-    m_zoomLabel->setFixedSize(56, 26);
-    m_zoomLabel->setCursor(Qt::PointingHandCursor);
-    m_zoomLabel->setToolTip("点击重置缩放");
-    m_zoomLabel->show();
     updateZoomLabel();
     // 主题以 themeMode 为准（light / dark / system）；没有该键时回退旧的 darkTheme 布尔。
     QSettings startupSettings;
@@ -638,6 +342,396 @@ MainWindow::MainWindow(QWidget* parent)
     editCheckTimer->start();
 }
 
+void MainWindow::setupToolbar() {
+    m_toolbar = new QFrame(this);
+    m_toolbar->setObjectName(QStringLiteral("commandBar"));
+    m_toolbar->setAccessibleName(QStringLiteral("主工具栏"));
+    m_toolbar->setFixedHeight(48);
+
+    m_toolbarLayout = new QHBoxLayout(m_toolbar);
+    m_toolbarLayout->setContentsMargins(10, 0, m_windowAgent ? 0 : 10, 0);
+    m_toolbarLayout->setSpacing(3);
+
+    // 未保存指示固定占位：圆点隐藏时槽位仍保留，按钮不会左右跳动。
+    auto* dirtyIndicatorSlot = new QWidget(m_toolbar);
+    dirtyIndicatorSlot->setFixedWidth(16);
+    dirtyIndicatorSlot->setAttribute(Qt::WA_TransparentForMouseEvents, true);
+    auto* dirtyIndicatorLayout = new QHBoxLayout(dirtyIndicatorSlot);
+    dirtyIndicatorLayout->setContentsMargins(0, 0, 0, 0);
+    m_toolbarDirtyDot = new QLabel(dirtyIndicatorSlot);
+    m_toolbarDirtyDot->setFixedSize(8, 8);
+    m_toolbarDirtyDot->setAttribute(Qt::WA_TransparentForMouseEvents, true);
+    m_toolbarDirtyDot->setToolTip(QStringLiteral("有未保存的更改"));
+    m_toolbarDirtyDot->setAccessibleName(QStringLiteral("有未保存的更改"));
+    dirtyIndicatorLayout->addWidget(m_toolbarDirtyDot, 0, Qt::AlignCenter);
+    m_toolbarLayout->addWidget(dirtyIndicatorSlot);
+
+    auto addSeparator = [this]() {
+        QFrame* separator = createVSeparator();
+        m_toolbarLayout->addWidget(separator);
+        return separator;
+    };
+
+    // 文件菜单。它现在也是自绘标题栏中的第一个入口。
+    IconTextButton* fileBtn = new IconTextButton(QStringLiteral("file"), QStringLiteral("文件"));
+    fileBtn->setToolTip(QStringLiteral("文件菜单"));
+    fileBtn->setPopupMode(QToolButton::InstantPopup);
+
+    QMenu* fileMenu = new QMenu(fileBtn);
+    m_fileMenu = fileMenu;
+    fileMenu->addAction(QStringLiteral("新建"), this, &MainWindow::onNew);
+    fileMenu->addAction(QStringLiteral("打开"), this, &MainWindow::onOpen);
+    fileMenu->addAction(QStringLiteral("另存为"), this, &MainWindow::onSaveAs);
+    fileMenu->addSeparator();
+    QMenu* exportSubMenu = fileMenu->addMenu(QStringLiteral("导出"));
+    m_exportSubMenu = exportSubMenu;
+    exportSubMenu->addAction(QStringLiteral("导出 PNG"), this, &MainWindow::onExportPng);
+    exportSubMenu->addAction(QStringLiteral("导出 PDF"), this, &MainWindow::onExportPdf);
+    exportSubMenu->addAction(QStringLiteral("导出 SVG"), this, &MainWindow::onExportSvg);
+    exportSubMenu->addAction(QStringLiteral("导出 PPT"), this, &MainWindow::onExportPpt);
+    exportSubMenu->addAction(QStringLiteral("导出大纲"), this, &MainWindow::onExportOutline);
+    exportSubMenu->addAction(QStringLiteral("导出 Mermaid"), this, &MainWindow::onExportMermaid);
+    QMenu* importSubMenu = fileMenu->addMenu(QStringLiteral("导入"));
+    importSubMenu->setToolTipsVisible(true);
+    importSubMenu->addAction(QStringLiteral("Mermaid"), this, &MainWindow::onImportMermaid);
+    importSubMenu->addAction(QStringLiteral("大纲(.md)"), this, &MainWindow::onImportOutline);
+    fileBtn->setMenu(fileMenu);
+    m_toolbarLayout->addWidget(fileBtn);
+
+    IconTextButton* saveBtn = new IconTextButton(QStringLiteral("save"), QStringLiteral("保存"));
+    saveBtn->setToolTip(QStringLiteral("保存 (Ctrl+S)"));
+    connect(saveBtn, &QToolButton::clicked, this, &MainWindow::onSave);
+    m_toolbarLayout->addWidget(saveBtn);
+
+    addSeparator();
+
+    m_undoBtn = new IconTextButton(QStringLiteral("undo"), QStringLiteral("撤销"));
+    m_redoBtn = new IconTextButton(QStringLiteral("redo"), QStringLiteral("恢复"));
+    m_undoBtn->setToolTip(QStringLiteral("撤销 (Ctrl+Z)"));
+    m_redoBtn->setToolTip(QStringLiteral("恢复 (Ctrl+Y)"));
+    m_undoBtn->setEnabled(false);
+    m_redoBtn->setEnabled(false);
+    connect(m_undoStack, &QUndoStack::canUndoChanged, m_undoBtn, &QToolButton::setEnabled);
+    connect(m_undoStack, &QUndoStack::canRedoChanged, m_redoBtn, &QToolButton::setEnabled);
+    connect(m_undoBtn, &QToolButton::clicked, this, [this]() {
+        m_undoStack->undo();
+        m_view->setFocus();
+    });
+    connect(m_redoBtn, &QToolButton::clicked, this, [this]() {
+        m_undoStack->redo();
+        m_view->setFocus();
+    });
+
+    auto* undoShortcut = new QShortcut(QKeySequence(QStringLiteral("Ctrl+Z")), this);
+    auto* redoShortcut = new QShortcut(QKeySequence(QStringLiteral("Ctrl+Y")), this);
+    undoShortcut->setContext(Qt::ApplicationShortcut);
+    redoShortcut->setContext(Qt::ApplicationShortcut);
+    connect(undoShortcut, &QShortcut::activated, this, [this]() {
+        if (!m_undoStack || !m_undoStack->canUndo()) return;
+        m_undoStack->undo();
+        if (m_view) m_view->setFocus();
+    });
+    connect(redoShortcut, &QShortcut::activated, this, [this]() {
+        if (!m_undoStack || !m_undoStack->canRedo()) return;
+        m_undoStack->redo();
+        if (m_view) m_view->setFocus();
+    });
+
+    m_toolbarLayout->addWidget(m_undoBtn);
+    m_toolbarLayout->addWidget(m_redoBtn);
+
+    addSeparator();
+
+    IconTextButton* insertImgBtn = new IconTextButton(QStringLiteral("image"), QStringLiteral("图片"));
+    m_formulaBtn = new IconTextButton(QStringLiteral("formula"), QStringLiteral("公式"));
+    insertImgBtn->setToolTip(QStringLiteral("插入图片 (Ctrl+Shift+I)"));
+    m_formulaBtn->setToolTip(QStringLiteral("插入公式 (Ctrl+Shift+F)"));
+
+    QPushButton* hiddenImgBtn = new QPushButton(this);
+    hiddenImgBtn->hide();
+    m_view->setInsertImageButton(hiddenImgBtn);
+
+    connect(insertImgBtn, &QToolButton::clicked, this, &MainWindow::onInsertImage);
+    connect(m_formulaBtn, &QToolButton::clicked, this, &MainWindow::onInsertFormula);
+
+    m_toolbarLayout->addWidget(insertImgBtn);
+    m_toolbarLayout->addWidget(m_formulaBtn);
+
+    addSeparator();
+
+    m_addSiblingBtn = new IconTextButton(QStringLiteral("sibling"), QStringLiteral("同级"));
+    m_addChildBtn = new IconTextButton(QStringLiteral("child"), QStringLiteral("子节点"));
+    m_addSummaryBtn = new IconTextButton(QStringLiteral("summary"), QStringLiteral("概要"));
+    m_addLinkBtn = new IconTextButton(QStringLiteral("link"), QStringLiteral("连线"));
+    m_addSiblingBtn->setToolTip(QStringLiteral("添加同级节点 (Enter)"));
+    m_addChildBtn->setToolTip(QStringLiteral("添加子节点 (Tab)"));
+    m_addSummaryBtn->setToolTip(QStringLiteral("为选中的多个节点添加概要"));
+    m_addLinkBtn->setToolTip(QStringLiteral("选中一个节点后点击进入连线模式；选中两个节点直接建立双向连线"));
+    connect(m_addSiblingBtn, &QToolButton::clicked, this, &MainWindow::onAddSibling);
+    connect(m_addChildBtn, &QToolButton::clicked, this, &MainWindow::onAddChild);
+    connect(m_addSummaryBtn, &QToolButton::clicked, this, &MainWindow::onAddSummary);
+    connect(m_addLinkBtn, &QToolButton::clicked, this, &MainWindow::onAddLink);
+    m_toolbarLayout->addWidget(m_addSiblingBtn);
+    m_toolbarLayout->addWidget(m_addChildBtn);
+    m_toolbarLayout->addWidget(m_addSummaryBtn);
+    m_toolbarLayout->addWidget(m_addLinkBtn);
+    connect(m_view, &MindMapView::nodeSelectionChanged, this, &MainWindow::updateAddLinkButtonState);
+    updateAddLinkButtonState();
+
+    m_toolbarLayout->addStretch(1);
+
+    // 插件开关：没有插件时隐藏。无文字按钮仍保留可访问名称。
+    m_pluginToggleBtn = new IconTextButton(QStringLiteral("plugin"), QStringLiteral("插件"));
+    m_pluginToggleBtn->setIconOnly(true);
+    m_pluginToggleBtn->setCheckable(true);
+    m_pluginToggleBtn->setToolTip(QStringLiteral("显示或隐藏插件侧边栏"));
+    connect(m_pluginToggleBtn, &QToolButton::toggled, this, [this](bool checked) {
+        setPluginSidebarVisible(checked);
+    });
+    m_pluginToggleBtn->setVisible(false);
+
+    IconTextButton* helpBtn = new IconTextButton(QStringLiteral("help"), QStringLiteral("帮助"));
+    helpBtn->setIconOnly(true);
+    helpBtn->setToolTip(QStringLiteral("帮助与关于"));
+    connect(helpBtn, &QToolButton::clicked, this, &MainWindow::onHelp);
+
+    auto* settingsBtn = new IconTextButton(QStringLiteral("settings"), QStringLiteral("设置"));
+    settingsBtn->setIconOnly(true);
+    settingsBtn->setToolTip(QStringLiteral("打开设置"));
+    connect(settingsBtn, &QToolButton::clicked, this, &MainWindow::onSettings);
+
+    m_toolbarLayout->addWidget(m_pluginToggleBtn);
+    m_toolbarLayout->addWidget(helpBtn);
+    m_toolbarLayout->addWidget(settingsBtn);
+
+    // 系统标题栏模式下不要创建第二套最小化/最大化/关闭按钮。
+    // 自绘模式才需要命令栏右边的窗口按钮，以及 QWindowKit 的拖动/命中注册。
+    if (m_windowAgent) {
+        addSeparator();
+
+        auto* captionBox = new QWidget(m_toolbar);
+        captionBox->setFixedHeight(48);
+        auto* captionLayout = new QHBoxLayout(captionBox);
+        captionLayout->setContentsMargins(0, 0, 0, 0);
+        captionLayout->setSpacing(0);
+
+        m_minimizeButton = new WindowCaptionButton(WindowCaptionButton::Kind::Minimize, captionBox);
+        m_maximizeButton = new WindowCaptionButton(WindowCaptionButton::Kind::Maximize, captionBox);
+        m_closeButton = new WindowCaptionButton(WindowCaptionButton::Kind::Close, captionBox);
+        captionLayout->addWidget(m_minimizeButton);
+        captionLayout->addWidget(m_maximizeButton);
+        captionLayout->addWidget(m_closeButton);
+        m_toolbarLayout->addWidget(captionBox);
+
+        connect(m_minimizeButton, &QAbstractButton::clicked, this, &QWidget::showMinimized);
+        connect(m_maximizeButton, &QAbstractButton::clicked, this, [this]() {
+            if (isMaximized()) {
+                showNormal();
+            } else {
+                showMaximized();
+            }
+        });
+        connect(m_closeButton, &QAbstractButton::clicked, this, &QWidget::close);
+
+        // QWindowKit：命令栏是拖动/双击区域；只让真正的按钮接收鼠标事件。
+        m_windowAgent->setTitleBar(m_toolbar);
+        m_windowAgent->setSystemButton(QWK::WindowAgentBase::Minimize, m_minimizeButton);
+        m_windowAgent->setSystemButton(QWK::WindowAgentBase::Maximize, m_maximizeButton);
+        m_windowAgent->setSystemButton(QWK::WindowAgentBase::Close, m_closeButton);
+        for (QAbstractButton* button : m_toolbar->findChildren<QAbstractButton*>()) {
+            if (button == m_minimizeButton || button == m_maximizeButton || button == m_closeButton) {
+                continue;
+            }
+            m_windowAgent->setHitTestVisible(button, true);
+        }
+    }
+}
+
+void MainWindow::setupStatusBar() {
+    m_statusBar = new QFrame(this);
+    m_statusBar->setObjectName(QStringLiteral("statusBar"));
+    m_statusBar->setFixedHeight(28);
+
+    auto* layout = new QHBoxLayout(m_statusBar);
+    layout->setContentsMargins(14, 0, 10, 0);
+    layout->setSpacing(6);
+
+    m_statusFileLabel = new QLabel(m_statusBar);
+    m_statusFileLabel->setObjectName(QStringLiteral("statusFile"));
+    m_statusFileLabel->setMaximumWidth(220);
+    m_statusFileLabel->setMinimumWidth(0);
+    m_statusFileLabel->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+    layout->addWidget(m_statusFileLabel);
+    layout->addStretch(1);
+
+    m_zoomOutBtn = new QToolButton(m_statusBar);
+    m_zoomOutBtn->setObjectName(QStringLiteral("statusZoom"));
+    m_zoomOutBtn->setText(QStringLiteral("−"));
+    m_zoomOutBtn->setToolTip(QStringLiteral("缩小"));
+    m_zoomOutBtn->setFixedSize(24, 24);
+    layout->addWidget(m_zoomOutBtn);
+
+    m_zoomLabel = new QLabel(QStringLiteral("100%"), m_statusBar);
+    m_zoomLabel->setObjectName(QStringLiteral("zoomValue"));
+    m_zoomLabel->setAlignment(Qt::AlignCenter);
+    m_zoomLabel->setMinimumWidth(40);
+    layout->addWidget(m_zoomLabel);
+
+    m_zoomInBtn = new QToolButton(m_statusBar);
+    m_zoomInBtn->setObjectName(QStringLiteral("statusZoom"));
+    m_zoomInBtn->setText(QStringLiteral("+"));
+    m_zoomInBtn->setToolTip(QStringLiteral("放大"));
+    m_zoomInBtn->setFixedSize(24, 24);
+    layout->addWidget(m_zoomInBtn);
+
+    connect(m_undoStack, &QUndoStack::cleanChanged, this, [this](bool) {
+        updateDocumentStatus();
+    });
+    connect(m_zoomOutBtn, &QToolButton::clicked, this, [this]() {
+        m_view->setZoomPercent(m_view->zoomPercent() - 10);
+        m_view->setFocus();
+    });
+    connect(m_zoomInBtn, &QToolButton::clicked, this, [this]() {
+        m_view->setZoomPercent(m_view->zoomPercent() + 10);
+        m_view->setFocus();
+    });
+    updateDocumentStatus();
+}
+
+void MainWindow::updateDocumentStatus() {
+    if (!m_statusFileLabel || !m_view) return;
+
+    const QString path = m_view->currentFilePath();
+    const QString display = path.isEmpty() ? QStringLiteral("未命名") : QFileInfo(path).fileName();
+    m_statusFileLabel->setText(m_statusFileLabel->fontMetrics().elidedText(display, Qt::ElideMiddle, 220));
+    m_statusFileLabel->setToolTip(path.isEmpty() ? display : QDir::toNativeSeparators(path));
+
+    const bool clean = m_undoStack && m_undoStack->isClean();
+    if (m_toolbarDirtyDot) {
+        m_toolbarDirtyDot->setVisible(!clean);
+    }
+}
+
+void MainWindow::updateMenuStyles(bool dark) {
+    const UiTheme::Tokens t = dark ? UiTheme::dark() : UiTheme::light();
+    const QString style = QStringLiteral(
+        "QMenu { background-color: %1; border: 1px solid %2; border-radius: 8px; padding: 6px; }"
+        "QMenu::item { padding: 8px 24px; border-radius: 4px; color: %3; font-size: 14px; }"
+        "QMenu::item:selected { background-color: %4; color: %5; }"
+        "QMenu::item:disabled { color: %6; }"
+        "QMenu::separator { height: 1px; background-color: %2; margin: 5px 8px; }"
+        ).arg(UiTheme::css(t.card),
+              UiTheme::css(t.border),
+              UiTheme::css(t.textLabel),
+              UiTheme::css(t.accentSoft),
+              UiTheme::css(t.accent),
+              UiTheme::css(t.textDisabled));
+
+    if (m_fileMenu) {
+        m_fileMenu->setStyleSheet(style);
+        const auto submenus = m_fileMenu->findChildren<QMenu*>();
+        for (QMenu* menu : submenus) {
+            menu->setStyleSheet(style);
+        }
+    }
+    if (m_moreBtn && m_moreBtn->menu()) {
+        m_moreBtn->menu()->setStyleSheet(style);
+    }
+}
+
+void MainWindow::updateWindowChrome(bool dark) {
+    const UiTheme::Tokens t = dark ? UiTheme::dark() : UiTheme::light();
+    const QColor chromeBackground = dark ? t.navBg : t.card;
+
+    if (m_toolbar) {
+        m_toolbar->setStyleSheet(QStringLiteral(
+            "QFrame#commandBar { background-color: %1; border: 0; border-bottom: 1px solid %2; }"
+            ).arg(UiTheme::css(chromeBackground), UiTheme::css(t.border)));
+
+        const auto separators = m_toolbar->findChildren<QFrame*>();
+        for (QFrame* separator : separators) {
+            if (separator->frameShape() == QFrame::VLine) {
+                separator->setStyleSheet(QStringLiteral("color: %1;").arg(UiTheme::css(t.border)));
+            }
+        }
+    }
+
+    if (m_minimizeButton) {
+        const QColor pressed = dark ? t.navHover.lighter(114) : t.navHover.darker(108);
+        m_minimizeButton->setColors(chromeBackground, t.textPrimary, t.navHover, pressed,
+                                    QColor(QStringLiteral("#e81123")), Qt::white, t.focusRing);
+    }
+    if (m_maximizeButton) {
+        const QColor pressed = dark ? t.navHover.lighter(114) : t.navHover.darker(108);
+        m_maximizeButton->setColors(chromeBackground, t.textPrimary, t.navHover, pressed,
+                                    QColor(QStringLiteral("#e81123")), Qt::white, t.focusRing);
+    }
+    if (m_closeButton) {
+        const QColor pressed = dark ? t.navHover.lighter(114) : t.navHover.darker(108);
+        m_closeButton->setColors(chromeBackground, t.textPrimary, t.navHover, pressed,
+                                 QColor(QStringLiteral("#e81123")), Qt::white, t.focusRing);
+    }
+
+    if (m_statusBar) {
+        m_statusBar->setStyleSheet(QStringLiteral(
+            "QFrame#statusBar { background-color: %1; border: 0; border-top: 1px solid %2; }"
+            "QFrame#statusBar QLabel { background: transparent; color: %3; font-size: 12px; }"
+            "QFrame#statusBar QLabel#statusFile { color: %4; font-weight: 500; }"
+            "QFrame#statusBar QLabel#zoomValue { color: %4; }"
+            "QToolButton#statusZoom { background: transparent; border: 0; border-radius: 6px; color: %3; font-size: 15px; padding: 0; }"
+            "QToolButton#statusZoom:hover { background-color: %5; color: %4; }"
+            ).arg(UiTheme::css(t.bg),
+                  UiTheme::css(t.border),
+                  UiTheme::css(t.textSecondary),
+                  UiTheme::css(t.textPrimary),
+                  UiTheme::css(t.navHover)));
+    }
+
+    if (m_toolbarDirtyDot) {
+        m_toolbarDirtyDot->setStyleSheet(QStringLiteral(
+            "QLabel { background-color: rgb(249, 171, 0); border-radius: 4px; }"));
+    }
+
+    updateToolbarButtonStyles();
+    updateMenuStyles(dark);
+    updateDocumentStatus();
+}
+
+void MainWindow::showEvent(QShowEvent* event) {
+    QWidget::showEvent(event);
+    if (m_initialWindowPlacementApplied) return;
+    m_initialWindowPlacementApplied = true;
+
+    // 等首轮 show 和 QWindowKit 的窗口设置完成后再最终定位：让窗口的可视外框
+    // 正好占满主屏工作区（系统标题栏模式需要先扣掉标题栏和边框厚度）。
+    QTimer::singleShot(0, this, [this]() {
+        const QScreen* screen = QGuiApplication::primaryScreen();
+        if (!screen) return;
+        const QRect workArea = screen->availableGeometry();
+        QWindow* handle = windowHandle();
+        if (!handle) {
+            resize(workArea.size());
+            move(workArea.left(), workArea.top());
+            return;
+        }
+
+        const QMargins margins = handle->frameMargins();
+        const int width = workArea.width() - margins.left() - margins.right();
+        const int height = workArea.height() - margins.top() - margins.bottom();
+        if (width > 0 && height > 0) {
+            resize(width, height);
+        }
+        handle->setFramePosition(workArea.topLeft());
+    });
+}
+
+void MainWindow::changeEvent(QEvent* event) {
+    if (event->type() == QEvent::WindowStateChange && m_maximizeButton) {
+        m_maximizeButton->setMaximized(isMaximized());
+    }
+    QWidget::changeEvent(event);
+}
+
 // 【新增】建立左侧插件侧边栏的骨架（容器、滚动、底部「管理插件…」入口）。
 // 插件按钮本身不在这里创建 —— 由 LeapHostBridge 在插件 activate() 时填进去。
 void MainWindow::setupPluginSidebar() {
@@ -647,8 +741,8 @@ void MainWindow::setupPluginSidebar() {
     // 普通 QWidget 默认不绘制 QSS 里的 background-color，
     // 不开这个属性的话侧边栏只会露出父窗口的灰底（浅色偏暗、深色不变黑）。
     m_pluginSidebar->setAttribute(Qt::WA_StyledBackground, true);
-    // 每行只放一个按钮，宽度按「52px 按钮 + 左右内边距 + 滚动条」算。
-    m_pluginSidebar->setFixedWidth(112);
+    // 侧边栏按钮使用横向图标 + 文字，宽度与主窗口命令栏的节奏保持一致。
+    m_pluginSidebar->setFixedWidth(148);
     m_pluginSidebar->setVisible(false);
     auto* sidebarLayout = new QVBoxLayout(m_pluginSidebar);
     sidebarLayout->setContentsMargins(0, 0, 0, 0);
@@ -698,10 +792,6 @@ void MainWindow::setPluginSidebarVisible(bool visible) {
         const QSignalBlocker blocker(m_pluginToggleBtn);
         m_pluginToggleBtn->setChecked(visible);
     }
-    // 打开态用主色下划线表示（与「高亮」按钮同一套现成样式）。
-    if (m_pluginToggleBtn) {
-        m_pluginToggleBtn->setAccentColor(visible ? UiColors::PRIMARY() : QColor());
-    }
     // 侧边栏是兄弟控件，布局会自动让画布变窄；
     // 这里补一次缩放下限计算，避免小窗口下画布被压到不可见。
     if (m_view) {
@@ -726,12 +816,12 @@ void MainWindow::applyPluginSidebarTheme(bool dark) {
         QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0px; }
     )";
 
+    const UiTheme::Tokens tokens = dark ? UiTheme::dark() : UiTheme::light();
     m_pluginSidebar->setStyleSheet(
         QStringLiteral("QWidget#pluginSidebar { background-color: %1; border-right: 1px solid %2; }"
                        "QScrollArea { background: transparent; border: 0; }"
                        "QScrollArea > QWidget > QWidget { background: transparent; }")
-            .arg(dark ? QStringLiteral("#252526") : QStringLiteral("#ffffff"),
-                 dark ? QStringLiteral("#333333") : QStringLiteral("#e2e8f0"))
+            .arg(UiTheme::css(tokens.card), UiTheme::css(tokens.border))
         + scrollBarStyle);
     if (m_pluginSidebarScroll) {
         m_pluginSidebarScroll->setStyleSheet(QStringLiteral("background: transparent;") + scrollBarStyle);
@@ -743,8 +833,7 @@ void MainWindow::applyPluginSidebarTheme(bool dark) {
     const auto labels = m_pluginSidebar->findChildren<QLabel*>();
     for (auto* label : labels) {
         if (label->property("leapPluginGroupTitle").toBool()) {
-            label->setStyleSheet(dark ? QStringLiteral("color: #9aa0a6;")
-                                      : QStringLiteral("color: #5f6368;"));
+            label->setStyleSheet(QStringLiteral("color: %1;").arg(UiTheme::css(tokens.textSecondary)));
         }
     }
 }
@@ -838,22 +927,6 @@ MainWindow::~MainWindow() {
 
 // 【新增】更新编辑按钮显示状态
 void MainWindow::updateEditButtonsVisibility() {
-    bool currentlyEditing = (MindMapNode::findEditingNode(m_scene) != nullptr);
-    if (currentlyEditing != m_editButtonsVisible) {
-        m_editButtonsVisible = currentlyEditing;
-        m_editBtnSeparator->setVisible(currentlyEditing);
-        m_boldBtn->setVisible(currentlyEditing);
-        m_italicBtn->setVisible(currentlyEditing);
-        m_underlineBtn->setVisible(currentlyEditing);
-        m_colorBtn->setVisible(false);
-    m_highlightBtn->setVisible(currentlyEditing);
-        m_highlightDropBtn->setVisible(currentlyEditing);
-        m_alignLeftBtn->setVisible(false);
-        m_alignCenterBtn->setVisible(false);
-        m_alignRightBtn->setVisible(false);
-        m_alignJustifyBtn->setVisible(false);
-        m_doneBtn->setVisible(currentlyEditing);
-    }
     updateFloatingEditToolbar();
 }
 
@@ -1061,7 +1134,6 @@ void MainWindow::onHighlightColorRequested() {
     const QColor color = QColorDialog::getColor(m_highlightColor, this, QStringLiteral("选择高亮颜色"));
     if (!color.isValid()) return;
     m_highlightColor = color;
-    if (m_highlightBtn) m_highlightBtn->setAccentColor(color);
     if (m_floatingEditToolbar) m_floatingEditToolbar->setHighlightColor(color);
 }
 
@@ -2026,9 +2098,11 @@ void MainWindow::onHelp() {
     auto* layout = new QVBoxLayout(&dialog);
     auto* guideButton = new QPushButton(QStringLiteral("入门指引"), &dialog);
     auto* pluginDirButton = new QPushButton(QStringLiteral("打开插件目录"), &dialog);
+    auto* aboutButton = new QPushButton(QStringLiteral("关于 leap"), &dialog);
     auto* closeButton = new QPushButton(QStringLiteral("关闭"), &dialog);
     auto* buttons = new QHBoxLayout();
     buttons->addStretch();
+    buttons->addWidget(aboutButton);
     buttons->addWidget(pluginDirButton);
     buttons->addWidget(guideButton);
     buttons->addWidget(closeButton);
@@ -2069,6 +2143,9 @@ void MainWindow::onHelp() {
     bool replay = false;
     connect(guideButton, &QPushButton::clicked, &dialog, [&] { replay = true; dialog.accept(); });
     connect(closeButton, &QPushButton::clicked, &dialog, &QDialog::accept);
+    connect(aboutButton, &QPushButton::clicked, &dialog, [this, &dialog] {
+        QMessageBox::about(&dialog, QStringLiteral("关于 leap"), buildAboutText());
+    });
     connect(pluginDirButton, &QPushButton::clicked, &dialog, [this] {
         // 目录可能还不存在（用户没装过插件），先确保有，再交给系统资源管理器。
         const QString dir = PluginManager::defaultPluginRoot();
@@ -2163,6 +2240,7 @@ void MainWindow::updateTitle() {
 
     QString modifiedMark = m_undoStack->isClean() ? QString("") : QString("*");
     setWindowTitle(QString("%1%2").arg(fileName, modifiedMark));
+    updateDocumentStatus();
 }
 
 void MainWindow::onExportOutline() {
@@ -2943,13 +3021,7 @@ void MainWindow::setupResponsiveToolbar() {
 
 void MainWindow::updateZoomLabel() {
     if (!m_view || !m_zoomLabel) return;
-    QTransform transform = m_view->transform();
-    qreal scale = transform.m11() * 100;
-    m_zoomLabel->setText(QString("%1%").arg(qRound(scale)));
-
-    int x = width() - m_zoomLabel->width() - 20;
-    int y = height() - m_zoomLabel->height() - 20;
-    m_zoomLabel->move(x, y);
+    m_zoomLabel->setText(QStringLiteral("%1%").arg(m_view->zoomPercent()));
 }
 
 void MainWindow::resizeEvent(QResizeEvent* event) {
@@ -2962,39 +3034,16 @@ void MainWindow::resizeEvent(QResizeEvent* event) {
 void MainWindow::applyTheme(bool dark) {
     if (!m_toolbar) return;
 
-    // 1. 设置工具栏背景（使用样式表，但只修改 QFrame 自身背景）
-    m_toolbar->setStyleSheet(dark ? 
-        "QFrame { background-color: #252526; border-bottom: 1px solid #333333; }" :
-        "QFrame { background-color: #ffffff; border-bottom: 1px solid #e2e8f0; }"
-    );
-
-    // 2. 设置画布背景
+    // 1. 设置画布背景
     m_view->setBackgroundBrush(QBrush(dark ? QColor(30, 30, 30) : Qt::white));
 
-    // 3. 设置缩放指示器样式
-    m_zoomLabel->setStyleSheet(dark ?
-        "QLabel { background-color: rgba(45, 45, 45, 0.9); border: 1px solid #3c3c3c; border-radius: 12px; color: #cccccc; font-size: 11px; font-weight: 500; padding: 4px 10px; }" :
-        "QLabel { background-color: rgba(255, 255, 255, 0.9); border: 1px solid #dadce0; border-radius: 12px; color: #5f6368; font-size: 11px; font-weight: 500; padding: 4px 10px; }"
-    );
-
-    // 4. 更新按钮样式
-    updateToolbarButtonStyles();
+    // 2. 主窗口自绘标题栏、命令栏、状态栏、菜单和按钮
+    updateWindowChrome(dark);
     if (m_floatingEditToolbar) {
         m_floatingEditToolbar->applyTheme(dark);
     }
 
-    // 5. 更新分隔线颜色
-    auto separators = m_toolbar->findChildren<QFrame*>();
-    for (auto* sep : separators) {
-        if (sep->frameShape() == QFrame::VLine) {
-                sep->setStyleSheet(dark ? "color: #444444;" : "color: #e2e8f0;");
-        }
-    }
-    if (m_editBtnSeparator) {
-        m_editBtnSeparator->setStyleSheet(dark ? "color: #444444;" : "color: #e2e8f0;");
-    }
-
-    // 6. 设置 MindMapNode 全局深色模式状态
+    // 3. 设置 MindMapNode 全局深色模式状态
     MindMapNode::setDarkMode(dark);
 
     // 7. 更新所有节点颜色（调用 applyThemeColors 来更新文本颜色）
@@ -3049,10 +3098,7 @@ void MainWindow::applyTheme(bool dark) {
     // 否则深色模式下侧边栏会是一条亮色竖条。
     applyPluginSidebarTheme(dark);
 
-    // 10. Windows 标题栏深色模式
-    setWindowsTitleBarDark(dark);
-
-    // 11. 通知插件主题变了（插件自己画的控件要跟着换色）。
+    // 10. 主窗口自绘标题栏不需要 DWM 系统标题栏着色；仅通知插件主题变了。
     if (m_pluginHost) m_pluginHost->notifyThemeChanged(dark);
 }
 

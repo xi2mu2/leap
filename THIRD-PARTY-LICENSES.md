@@ -33,6 +33,24 @@
 - 许可证：SIL Open Font License 1.1
 - 许可证全文见该目录下的 `OFL.txt` 文件。
 
+## QWindowKit
+
+- 位置：`libs/qwindowkit`
+- 版本：1.5.0
+- 许可证：Apache License 2.0
+- 版权：Stdware Collections、Yuhang Zhao（wangwenx190）及贡献者
+- 主页：https://github.com/stdware/qwindowkit
+- 用途：主窗口无边框、原生拖动/缩放与 Windows 11 Snap Layout 命中。
+- 许可证全文见 `libs/qwindowkit/LICENSE`。
+
+## qmsetup / syscmdline（QWindowKit 的构建依赖）
+
+- 位置：`libs/qwindowkit/qmsetup`、`libs/qwindowkit/qmsetup/src/syscmdline`
+- 许可证：MIT License
+- 版权：Stdware Collections、SineStriker
+- 主页：https://github.com/stdware/qmsetup 、 https://github.com/SineStriker/syscmdline
+- 许可证全文见各自目录下的 `LICENSE` 文件。
+
 ## open-color（彩虹分支预设色值来源）
 
 - 位置：`MindMapStyle.h` 中 `MindMapRainbowStyle::presets()` 的色值

@@ -2,7 +2,7 @@
 set(CMAKE_C_COMPILER "C:/Qt/Tools/mingw1120_64/bin/gcc.exe" CACHE FILEPATH "" FORCE)
 set(CMAKE_CXX_COMPILER "C:/Qt/Tools/mingw1120_64/bin/g++.exe" CACHE FILEPATH "" FORCE)
 
-cmake_minimum_required(VERSION 3.16)
+cmake_minimum_required(VERSION 3.19)
 project(MindMapQt)
 
 set(CMAKE_CXX_STANDARD 17)
@@ -14,6 +14,16 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 # set(CMAKE_PREFIX_PATH "C:/Qt/6.5.3/mingw_64")
 
 find_package(Qt6 REQUIRED COMPONENTS Core Widgets Svg Network)
+
+# 无边框主窗口依赖。源码随仓库提供，构建时不需要联网。
+set(QWINDOWKIT_BUILD_QUICK OFF CACHE BOOL "" FORCE)
+set(QWINDOWKIT_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+set(QWINDOWKIT_BUILD_DOCUMENTATIONS OFF CACHE BOOL "" FORCE)
+set(QWINDOWKIT_BUILD_WIDGETS ON CACHE BOOL "" FORCE)
+set(QWINDOWKIT_BUILD_STATIC ON CACHE BOOL "" FORCE)
+set(QWINDOWKIT_INSTALL OFF CACHE BOOL "" FORCE)
+add_subdirectory("${CMAKE_SOURCE_DIR}/libs/qwindowkit"
+                 "${CMAKE_BINARY_DIR}/qwindowkit" EXCLUDE_FROM_ALL)
 
 # ========== 版本号单一真源 ==========
 # 版本号只写在根目录的 VERSION 文件里（单行，形如 2.16.2）。
@@ -97,10 +107,15 @@ add_executable(leap WIN32
     StartupDialog.h
     FloatingEditToolbar.cpp
     FloatingEditToolbar.h
+    WindowCaptionButton.cpp
+    WindowCaptionButton.h
     IconTextButton.cpp
     IconTextButton.h
+    UiIcon.cpp
+    UiIcon.h
     MindMapView.cpp
     MindMapView.h
+    MindMapInteractionSettings.h
     MindMapHoverGeometry.h
     MindMapHoverTracker.cpp
     MindMapHoverTracker.h
@@ -155,7 +170,7 @@ add_executable(leap WIN32
     ${LEAP_RC_FILE}
 )
 
-target_link_libraries(leap Qt6::Core Qt6::Widgets Qt6::Svg Qt6::Network)
+target_link_libraries(leap Qt6::Core Qt6::Widgets Qt6::Svg Qt6::Network QWindowKit::Widgets)
 
 # LeapVersion.h 由 VERSION 生成在 build/generated 下，主程序需要这个 include 路径。
 # update/ 下的头文件用 "update/xxx.h" 这种带目录前缀的形式包含，
@@ -168,7 +183,7 @@ if(BUILD_TESTING)
     # 同样的 Qt 模块：update/UpdateChecker.cpp 属于主程序源，用到了
     # QNetworkAccessManager，漏掉 Qt6::Network 会直接链接失败。
     # ManifestSignature.cpp 用 CNG 验签，因此还要 bcrypt。
-    set(LEAP_MAIN_TEST_LINK_LIBS Qt6::Core Qt6::Widgets Qt6::Svg Qt6::Network)
+    set(LEAP_MAIN_TEST_LINK_LIBS Qt6::Core Qt6::Widgets Qt6::Svg Qt6::Network QWindowKit::Widgets)
 
     # Exercise real node/document/image mutations and file round trips.
     get_target_property(LEAP_CACHE_TEST_SOURCES leap SOURCES)

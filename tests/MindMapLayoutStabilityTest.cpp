@@ -1,6 +1,15 @@
 #include "../MindMapNode.h"
 #include "../MindMapBlock.h"
+#include "../MindMapInteractionSettings.h"
+#include "../MindMapView.h"
+#include <QAction>
 #include <QApplication>
+#include <QContextMenuEvent>
+#include <QMenu>
+#include <QMouseEvent>
+#include <QSettings>
+#include <QTimer>
+#include <QTemporaryDir>
 #include <QGraphicsScene>
 #include <QInputMethodEvent>
 #include <QTextBlock>
@@ -12,6 +21,30 @@
 #include <memory>
 
 #define CHECK(condition) do { if (!(condition)) { qCritical() << "Failed at" << __LINE__ << #condition; return 1; } } while (false)
+
+// 测试隔离 QSettings：所有“选中即编辑”测试写临时 ini，不碰用户真实配置。
+struct ScopedAutoEditSetting {
+    QString oldOrg = QCoreApplication::organizationName();
+    QString oldApp = QCoreApplication::applicationName();
+    QSettings::Format oldFormat = QSettings::defaultFormat();
+    QTemporaryDir dir;
+
+    explicit ScopedAutoEditSetting(bool enabled = true) {
+        QSettings::setDefaultFormat(QSettings::IniFormat);
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, dir.path());
+        QCoreApplication::setOrganizationName(QStringLiteral("leap-tests"));
+        QCoreApplication::setApplicationName(QStringLiteral("select-to-edit-test"));
+        QSettings settings;
+        settings.setValue(MindMapInteraction::autoEditOnSelectKey(), enabled);
+        settings.sync();
+    }
+
+    ~ScopedAutoEditSetting() {
+        QCoreApplication::setOrganizationName(oldOrg);
+        QCoreApplication::setApplicationName(oldApp);
+        QSettings::setDefaultFormat(oldFormat);
+    }
+};
 
 static bool samePoint(const QPointF& a, const QPointF& b) {
     return std::abs(a.x() - b.x()) < 0.01 && std::abs(a.y() - b.y()) < 0.01;
@@ -220,6 +253,320 @@ static int preeditCountsAsCommittedText() {
     return 0;
 }
 
+// 结束编辑时必须丢弃未提交的输入法预编辑：正文只保留已提交文字，布局里
+// 不能继续留着预编辑，否则会残留组合状态或把拼音串到下一次编辑。
+static int finishEditDiscardsPreedit() {
+    QGraphicsScene scene;
+    auto* node = new MindMapNode(QStringLiteral("abc"));
+    scene.addItem(node);
+    node->startEdit();
+
+    CHECK(!node->blocks().isEmpty());
+    auto* block = static_cast<TextBlock*>(node->blocks().first());
+    auto* item = block->textItem();
+    CHECK(item);
+    scene.setFocusItem(item);
+
+    const QString pinyin = QStringLiteral("ni");
+    QInputMethodEvent preeditEvent(pinyin, {});
+    QApplication::sendEvent(&scene, &preeditEvent);
+    CHECK(item->hasActivePreedit());
+
+    node->finishEdit(false);
+    CHECK(!item->hasActivePreedit());
+    CHECK(node->allText() == QStringLiteral("abc"));
+    CHECK(item->toPlainText() == QStringLiteral("abc"));
+    return 0;
+}
+
+// 选中态续接键的纯判定：只认无 Shift/Ctrl/Alt/Meta 的单 Enter/Tab。
+static int autoContinueKeyPredicate() {
+    using MindMapInteraction::isPlainEnterOrTab;
+    CHECK(isPlainEnterOrTab(Qt::Key_Return, Qt::NoModifier));
+    CHECK(isPlainEnterOrTab(Qt::Key_Enter, Qt::KeypadModifier));
+    CHECK(isPlainEnterOrTab(Qt::Key_Tab, Qt::NoModifier));
+    CHECK(!isPlainEnterOrTab(Qt::Key_Return, Qt::ShiftModifier));
+    CHECK(!isPlainEnterOrTab(Qt::Key_Tab, Qt::ShiftModifier));
+    CHECK(!isPlainEnterOrTab(Qt::Key_Return, Qt::ControlModifier));
+    CHECK(!isPlainEnterOrTab(Qt::Key_Tab, Qt::AltModifier));
+    CHECK(!isPlainEnterOrTab(Qt::Key_Return, Qt::MetaModifier));
+    CHECK(!isPlainEnterOrTab(Qt::Key_A, Qt::NoModifier));
+    return 0;
+}
+
+// 新流程分两步：
+// 1) 编辑态按单 Enter / Tab 只退出编辑（节点保持选中，不建节点）；
+// 2) 选中态再按单 Enter / Tab，新建同级/子节点并让新节点进入编辑。
+// Shift+Enter、Shift+Tab、自动重复不参与。
+static int enterTabTwoStepFlow() {
+    ScopedAutoEditSetting settingScope;
+    CHECK(settingScope.dir.isValid());
+
+    MindMapNode::setUndoStack(nullptr);
+
+    QGraphicsScene scene;
+    MindMapView view(&scene);
+    view.resize(800, 600);
+    auto* root = new MindMapNode(QStringLiteral("root"));
+    scene.addItem(root);
+    auto* child = new MindMapNode(QStringLiteral("child"));
+    root->addChild(child);
+    scene.addItem(child);
+    root->layoutTree(0, 0);
+    root->adjustLayout();
+    view.setSceneRect(scene.itemsBoundingRect().adjusted(-200, -200, 200, 200));
+    view.show();
+    QApplication::processEvents();
+
+    child->setNodeSelected(true);
+    child->startEdit();
+
+    // 第一步：编辑态单 Enter 只退出编辑，不新建节点。
+    QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+    QApplication::sendEvent(&view, &enter);
+    CHECK(!child->isEditing());
+    CHECK(child->isNodeSelected());
+    CHECK(root->childNodes().size() == 1);
+
+    // 第二步：选中态单 Enter 新建同级节点并让新节点进入编辑。
+    QApplication::sendEvent(&view, &enter);
+    CHECK(root->childNodes().size() == 2);
+    MindMapNode* sibling = root->childNodes().at(1);
+    CHECK(sibling != child);
+    CHECK(!child->isEditing());
+    CHECK(sibling->isEditing());
+    CHECK(sibling->isNodeSelected());
+
+    // 编辑态单 Tab 只退出编辑，不建子节点。
+    QKeyEvent tab(QEvent::KeyPress, Qt::Key_Tab, Qt::NoModifier);
+    QApplication::sendEvent(&view, &tab);
+    CHECK(!sibling->isEditing());
+    CHECK(sibling->isNodeSelected());
+    CHECK(sibling->childNodes().isEmpty());
+
+    // 选中态单 Tab 新建子节点，新节点进入编辑。
+    QApplication::sendEvent(&view, &tab);
+    CHECK(sibling->childNodes().size() == 1);
+    MindMapNode* grandchild = sibling->childNodes().first();
+    CHECK(grandchild->isEditing());
+    CHECK(grandchild->isNodeSelected());
+
+    // 编辑态 Shift+Enter 仍是段内换行，不退出编辑、不建同级节点。
+    const int beforeChildren = sibling->childNodes().size();
+    QKeyEvent shiftEnter(QEvent::KeyPress, Qt::Key_Return, Qt::ShiftModifier);
+    QApplication::sendEvent(&view, &shiftEnter);
+    CHECK(grandchild->isEditing());
+    CHECK(sibling->childNodes().size() == beforeChildren);
+
+    // 自动重复的 Tab 必须被吞掉：不建节点，也不退出编辑。
+    QKeyEvent repeatTab(QEvent::KeyPress, Qt::Key_Tab, Qt::NoModifier,
+                        QStringLiteral("\t"), true);
+    QApplication::sendEvent(&view, &repeatTab);
+    CHECK(grandchild->isEditing());
+    CHECK(sibling->childNodes().size() == beforeChildren);
+    return 0;
+}
+
+static void sendLeftClick(MindMapView& view, const QPoint& pos,
+                          Qt::KeyboardModifiers modifiers = Qt::NoModifier) {
+    const QPointF global = view.viewport()->mapToGlobal(pos);
+    QMouseEvent press(QEvent::MouseButtonPress, pos, global, Qt::LeftButton, Qt::LeftButton,
+                      modifiers);
+    QApplication::sendEvent(view.viewport(), &press);
+    QMouseEvent release(QEvent::MouseButtonRelease, pos, global, Qt::LeftButton, Qt::NoButton,
+                        modifiers);
+    QApplication::sendEvent(view.viewport(), &release);
+}
+
+// 左键点击是唯一能触发“选中即编辑”的手势：
+// 空闲节点点击进入编辑；已选中节点再次点击也进入编辑；Ctrl 点选不进编辑；
+// 真正拖动节点也不进编辑。
+static int clickToEditTrigger() {
+    ScopedAutoEditSetting settingScope;
+    CHECK(settingScope.dir.isValid());
+    MindMapNode::setUndoStack(nullptr);
+
+    QGraphicsScene scene;
+    MindMapView view(&scene);
+    view.resize(800, 600);
+    auto* root = new MindMapNode(QStringLiteral("root"));
+    scene.addItem(root);
+    auto* child = new MindMapNode(QStringLiteral("child"));
+    root->addChild(child);
+    scene.addItem(child);
+    root->layoutTree(0, 0);
+    root->adjustLayout();
+    view.setSceneRect(scene.itemsBoundingRect().adjusted(-200, -200, 200, 200));
+    view.show();
+    QApplication::processEvents();
+    view.centerOn(child);
+    QApplication::processEvents();
+
+    view.clearNodeSelection();
+    const QPoint pos = view.mapFromScene(child->mapToScene(child->rect().center()));
+
+    sendLeftClick(view, pos);
+    CHECK(child->isNodeSelected());
+    CHECK(child->isEditing());
+
+    // Esc 退出编辑后节点仍选中；再点一次仍应进入编辑。
+    child->finishEdit(false);
+    CHECK(!child->isEditing());
+    CHECK(child->isNodeSelected());
+    sendLeftClick(view, pos);
+    CHECK(child->isEditing());
+
+    // Ctrl 点选即使最终只有一个节点，也只选中，不进入编辑。
+    child->finishEdit(false);
+    view.clearNodeSelection();
+    sendLeftClick(view, pos, Qt::ControlModifier);
+    CHECK(child->isNodeSelected());
+    CHECK(!child->isEditing());
+
+    // 按住左键真正拖动（超过阈值）后松开，不能当成点击进入编辑。
+    child->finishEdit(false);
+    view.clearNodeSelection();
+    const QPoint dragAway = pos + QPoint(60, 0);
+    const QPointF global = view.viewport()->mapToGlobal(pos);
+    QMouseEvent press(QEvent::MouseButtonPress, pos, global, Qt::LeftButton, Qt::LeftButton,
+                      Qt::NoModifier);
+    QApplication::sendEvent(view.viewport(), &press);
+    QMouseEvent move(QEvent::MouseMove, dragAway, view.viewport()->mapToGlobal(dragAway),
+                     Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+    QApplication::sendEvent(view.viewport(), &move);
+    QMouseEvent release(QEvent::MouseButtonRelease, dragAway,
+                        view.viewport()->mapToGlobal(dragAway), Qt::LeftButton, Qt::NoButton,
+                        Qt::NoModifier);
+    QApplication::sendEvent(view.viewport(), &release);
+    CHECK(!child->isEditing());
+    return 0;
+}
+
+static void sendContextMenu(MindMapView& view, const QPoint& pos) {
+    const QPoint global = view.viewport()->mapToGlobal(pos);
+    QContextMenuEvent event(QContextMenuEvent::Mouse, pos, global);
+    QApplication::sendEvent(view.viewport(), &event);
+}
+
+// 节点右键菜单常驻：空闲节点右键会先选中它并弹出节点菜单，不进入编辑；
+// 根节点的剪切/删除禁用。菜单用定时器检查后关闭，避免测试被模态菜单卡住。
+static int nodeContextMenuForIdleAndRoot() {
+    ScopedAutoEditSetting settingScope;
+    CHECK(settingScope.dir.isValid());
+
+    QGraphicsScene scene;
+    MindMapView view(&scene);
+    view.resize(800, 600);
+    auto* root = new MindMapNode(QStringLiteral("root"));
+    scene.addItem(root);
+    auto* child = new MindMapNode(QStringLiteral("child"));
+    root->addChild(child);
+    scene.addItem(child);
+    root->layoutTree(0, 0);
+    root->adjustLayout();
+    view.setSceneRect(scene.itemsBoundingRect().adjusted(-200, -200, 200, 200));
+    view.show();
+    QApplication::processEvents();
+
+    view.clearNodeSelection();
+    view.centerOn(child);
+    QApplication::processEvents();
+    const QPoint childPos = view.mapFromScene(child->mapToScene(child->rect().center()));
+
+    bool childMenuSeen = false;
+    bool childActionsOk = false;
+    QTimer::singleShot(50, &view, [&]() {
+        auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+        if (!menu) return;
+        childMenuSeen = true;
+        QAction* copy = menu->findChild<QAction*>(QStringLiteral("nodeMenuCopy"));
+        QAction* cut = menu->findChild<QAction*>(QStringLiteral("nodeMenuCut"));
+        QAction* del = menu->findChild<QAction*>(QStringLiteral("nodeMenuDelete"));
+        childActionsOk = copy && cut && del && copy->isEnabled() && cut->isEnabled()
+            && del->isEnabled();
+        menu->close();
+    });
+    sendContextMenu(view, childPos);
+    CHECK(childMenuSeen);
+    CHECK(childActionsOk);
+    CHECK(child->isNodeSelected());
+    CHECK(!child->isEditing());
+
+    view.centerOn(root);
+    QApplication::processEvents();
+    const QPoint rootPos = view.mapFromScene(root->mapToScene(root->rect().center()));
+    bool rootMenuSeen = false;
+    bool rootActionsOk = false;
+    QTimer::singleShot(50, &view, [&]() {
+        auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+        if (!menu) return;
+        rootMenuSeen = true;
+        QAction* copy = menu->findChild<QAction*>(QStringLiteral("nodeMenuCopy"));
+        QAction* cut = menu->findChild<QAction*>(QStringLiteral("nodeMenuCut"));
+        QAction* del = menu->findChild<QAction*>(QStringLiteral("nodeMenuDelete"));
+        rootActionsOk = copy && cut && del && copy->isEnabled() && !cut->isEnabled()
+            && !del->isEnabled();
+        menu->close();
+    });
+    sendContextMenu(view, rootPos);
+    CHECK(rootMenuSeen);
+    CHECK(rootActionsOk);
+    CHECK(root->isNodeSelected());
+    CHECK(!root->isEditing());
+    return 0;
+}
+
+// 另一个节点正在编辑并带未提交预编辑时，右键空闲节点：
+// 先结束旧编辑并丢弃预编辑，再只选中右键目标并弹菜单，目标不进入编辑。
+static int contextMenuCommitsEditingNodeAndDropsPreedit() {
+    ScopedAutoEditSetting settingScope;
+    CHECK(settingScope.dir.isValid());
+
+    QGraphicsScene scene;
+    MindMapView view(&scene);
+    view.resize(800, 600);
+    auto* root = new MindMapNode(QStringLiteral("root"));
+    scene.addItem(root);
+    auto* editing = new MindMapNode(QStringLiteral("editing"));
+    auto* target = new MindMapNode(QStringLiteral("target"));
+    root->addChild(editing);
+    root->addChild(target);
+    scene.addItem(editing);
+    scene.addItem(target);
+    root->layoutTree(0, 0);
+    root->adjustLayout();
+    view.setSceneRect(scene.itemsBoundingRect().adjusted(-200, -200, 200, 200));
+    view.show();
+    QApplication::processEvents();
+
+    view.clearNodeSelection();
+    editing->setNodeSelected(true);
+    editing->startEdit();
+    auto* editingItem = static_cast<TextBlock*>(editing->blocks().first())->textItem();
+    QInputMethodEvent preedit(QStringLiteral("ni"), {});
+    QApplication::sendEvent(&scene, &preedit);
+    CHECK(editingItem->hasActivePreedit());
+
+    view.centerOn(target);
+    QApplication::processEvents();
+    const QPoint targetPos = view.mapFromScene(target->mapToScene(target->rect().center()));
+    bool menuSeen = false;
+    QTimer::singleShot(50, &view, [&]() {
+        auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+        if (!menu) return;
+        menuSeen = true;
+        menu->close();
+    });
+    sendContextMenu(view, targetPos);
+    CHECK(menuSeen);
+    CHECK(!editing->isEditing());
+    CHECK(!editingItem->hasActivePreedit());
+    CHECK(!editing->isNodeSelected());
+    CHECK(target->isNodeSelected());
+    CHECK(!target->isEditing());
+    return 0;
+}
+
 int main(int argc, char** argv) {
     QApplication app(argc, argv);
 
@@ -229,6 +576,12 @@ int main(int argc, char** argv) {
     if (layoutTreeYIsSubtreeTop() != 0) return 1;
     if (layoutWorksInsideScene() != 0) return 1;
     if (preeditCountsAsCommittedText() != 0) return 1;
+    if (finishEditDiscardsPreedit() != 0) return 1;
+    if (autoContinueKeyPredicate() != 0) return 1;
+    if (enterTabTwoStepFlow() != 0) return 1;
+    if (clickToEditTrigger() != 0) return 1;
+    if (nodeContextMenuForIdleAndRoot() != 0) return 1;
+    if (contextMenuCommitsEditingNodeAndDropsPreedit() != 0) return 1;
 
     qInfo() << "MindMapLayoutStabilityTest passed";
     return 0;

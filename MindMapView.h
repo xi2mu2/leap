@@ -52,7 +52,7 @@ public:
     // 缩放百分比（100 = 原始大小）。
     int zoomPercent() const;
     void setZoomPercent(int percent);
-    // 缩放到适应窗口（与 Ctrl+0 一致）。
+    // 缩放到适应窗口，供插件视图控制接口使用。
     void fitToWindow();
     // 清理场景前释放所有交互态，避免鼠标事件继续持有已删除节点指针。
     void resetForSceneChange();
@@ -121,6 +121,7 @@ protected:
     void mouseMoveEvent(QMouseEvent* event) override;
     void mouseReleaseEvent(QMouseEvent* event) override;
     void keyPressEvent(QKeyEvent* event) override;
+    bool event(QEvent* event) override;
     void contextMenuEvent(QContextMenuEvent* event) override;
     void resizeEvent(QResizeEvent* event) override;
     bool focusNextPrevChild(bool next) override;
@@ -162,6 +163,10 @@ private:
     bool m_dragCandidate = false;
     QPoint m_dragCandidateStartViewportPos;
     MindMapNode* m_clickCandidateNode = nullptr;
+    // 选中即编辑模式的独立点击候选：按下时只记录，松开时才验证是否进入编辑。
+    // 不复用 m_dragCandidate，后者只覆盖有父节点的普通子节点。
+    MindMapNode* m_autoEditClickCandidate = nullptr;
+    QPoint m_autoEditClickStartPos;
     bool m_isRubberSelecting = false;
     QPointF m_rubberBandStart;
     QGraphicsRectItem* m_rubberBandItem = nullptr;
@@ -172,6 +177,16 @@ private:
 
     void updateDropIndicator();
     void resetDragState();
+
+    // ===== 选中即编辑 =====
+    void recordAutoEditClickCandidate(MindMapNode* node, const QPoint& pressViewportPos);
+    void maybeAutoEditAfterClick(const QPoint& releaseViewportPos);
+    void startEditingNewSelection(MindMapNode* previousNode);
+
+    // ===== 节点右键菜单 / 共享剪贴板动作 =====
+    bool copySelectionForClipboard();
+    bool cutSelectionForClipboard();
+    void showNodeContextMenu(const QPoint& globalPos);
 
     void updateRubberBandSelection(const QRectF& selectionRect);
     bool hasSelectedAncestor(MindMapNode* node, const QVector<MindMapNode*>& nodes) const;

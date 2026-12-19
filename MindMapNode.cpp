@@ -18,6 +18,8 @@
 #include <QTextBlock>
 #include <QTextLayout>
 #include <QApplication>
+#include <QGuiApplication>
+#include <QInputMethod>
 #include <QGraphicsView>
 #include <QLineF>
 #include <QObject>
@@ -1964,6 +1966,18 @@ void MindMapNode::focusNextBlock() {
 void MindMapNode::finishEdit(bool ensureVisible) {
     if (!m_isEditing || !m_editingTextBlock) return;
 
+    // 未提交的输入法预编辑不属于正文：先清掉显示层，等文本项失焦后再重置
+    // 平台输入法组合，避免残留组合状态或把原始拼音串到下一个编辑节点。
+    bool hadPreedit = false;
+    for (auto* block : m_blocks) {
+        if (block->type() != BlockType::Text) continue;
+        auto* textBlock = static_cast<TextBlock*>(block);
+        if (textBlock->textItem() && textBlock->textItem()->hasActivePreedit()) {
+            hadPreedit = true;
+            textBlock->textItem()->discardPreedit();
+        }
+    }
+
     // 不再在结束编辑时拆分并销毁文本块，避免当前文本项事件栈中出现悬空对象。
     QStringList newBlocks;
     for (auto* block : m_blocks) {
@@ -1980,6 +1994,7 @@ void MindMapNode::finishEdit(bool ensureVisible) {
     QObject::disconnect(m_textConnection);
 
     editingBlock->setEditing(false);
+    if (hadPreedit) QGuiApplication::inputMethod()->reset();
 
     // 结束编辑时取消块选中
     clearBlockSelection();
@@ -2034,6 +2049,17 @@ void MindMapNode::finishEdit(bool ensureVisible) {
 void MindMapNode::cancelEdit() {
     if (!m_isEditing || !m_editingTextBlock) return;
 
+    // 取消编辑时同样丢弃未提交的输入法预编辑，避免布局里留下幽灵拼音。
+    bool hadPreedit = false;
+    for (auto* block : m_blocks) {
+        if (block->type() != BlockType::Text) continue;
+        auto* textBlock = static_cast<TextBlock*>(block);
+        if (textBlock->textItem() && textBlock->textItem()->hasActivePreedit()) {
+            hadPreedit = true;
+            textBlock->textItem()->discardPreedit();
+        }
+    }
+
     m_isEditing = false;
     TextBlock* editingBlock = m_editingTextBlock;
     m_editingTextBlock = nullptr;
@@ -2041,6 +2067,7 @@ void MindMapNode::cancelEdit() {
 
     QObject::disconnect(m_textConnection);
     editingBlock->setEditing(false);
+    if (hadPreedit) QGuiApplication::inputMethod()->reset();
     // 取消编辑时取消块选中
     clearBlockSelection();
     // 恢复节点和所有子 item 的 z-value

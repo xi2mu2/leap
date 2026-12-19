@@ -22,11 +22,13 @@ signals:
     void highlightColorRequested();
     void alignLeftRequested();
     void alignRightRequested();
+    void doneRequested();
 
 private:
     QToolButton* addButton(const QString& iconName, const QString& tooltip);
-    void updateButtonIcons(const QString& color);
+    void updateButtonIcons(const QColor& color);
     QToolButton* m_highlightButton = nullptr;
     QToolButton* m_highlightDropButton = nullptr;
+    QToolButton* m_doneButton = nullptr;
     QColor m_highlightColor{255, 255, 0};
 };

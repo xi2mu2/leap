@@ -139,7 +139,7 @@ QGridLayout* LeapHostBridge::groupGridForCurrentPlugin() {
     // 打上标记，MainWindow::applyTheme() 换主题时据此重设颜色。
     title->setProperty("leapPluginGroupTitle", true);
     QFont titleFont = title->font();
-    titleFont.setPixelSize(12);
+    titleFont.setPixelSize(13);
     titleFont.setBold(true);
     title->setFont(titleFont);
     title->setContentsMargins(2, 0, 0, 0);
@@ -163,7 +163,7 @@ QAction* LeapHostBridge::addToolbarButton(const LeapToolbarButtonSpec& spec) {
     // 插件按钮宿主统一构造，保证与原生按钮同尺寸、同主题、同交互。
     // 没有自带图标时用内置的 plugin 图标，避免出现一个只有文字的空白按钮。
     auto* button = new IconTextButton(spec.iconPath.isEmpty() ? QStringLiteral("plugin") : QString(),
-                                      spec.text, 22, 10, m_container);
+                                      spec.text, m_container);
     if (!spec.iconPath.isEmpty()) {
         button->setIconFromFile(spec.iconPath);
     }

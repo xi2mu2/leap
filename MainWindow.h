@@ -3,6 +3,7 @@
 #include "IconTextButton.h"
 
 #include <QWidget>
+#include <QEvent>
 #include <QResizeEvent>
 #include <QShortcut>
 #include <QStringList>
@@ -24,6 +25,11 @@ class FloatingEditToolbar;
 class NewUserGuideController;
 class PluginManager;
 class LeapHostBridge;
+class WindowCaptionButton;
+
+namespace QWK {
+class WidgetWindowAgent;
+}
 
 class MainWindow : public QWidget {
     Q_OBJECT
@@ -155,6 +161,13 @@ private:
     void updateZoomLabel();
     QLabel* m_zoomLabel = nullptr;
 
+    // 主窗口自绘标题栏 / 底部状态栏
+    void setupStatusBar();
+    void updateDocumentStatus();
+    void updateWindowChrome(bool dark);
+    void updateMenuStyles(bool dark);
+    void setWindowsTitleBarDark(bool dark);
+
     // 【优化】主题切换
     void applyTheme(bool dark);
     // 【新增】更新所有工具栏按钮样式
@@ -162,8 +175,6 @@ private:
     // 【新增】更新编辑按钮显示状态
     void updateEditButtonsVisibility();
     void updateFloatingEditToolbar();
-    // 【新增】设置Windows标题栏深色模式
-    void setWindowsTitleBarDark(bool dark);
 
 
     QGraphicsScene* m_scene;
@@ -171,25 +182,23 @@ private:
     QUndoStack* m_undoStack;
     QTimer* m_autoBackupTimer = nullptr;
 
+    // 窗口框架
+    QWK::WidgetWindowAgent* m_windowAgent = nullptr;
+    WindowCaptionButton* m_minimizeButton = nullptr;
+    WindowCaptionButton* m_maximizeButton = nullptr;
+    WindowCaptionButton* m_closeButton = nullptr;
+    bool m_initialWindowPlacementApplied = false;
+
     // 【重构】工具栏相关
     QFrame* m_toolbar = nullptr;
+    QFrame* m_statusBar = nullptr;
+    QLabel* m_toolbarDirtyDot = nullptr;
 
-    // 【新增】编辑按钮组（动态插入到主工具栏右侧）
-    QFrame* m_editBtnSeparator = nullptr;
-    IconTextButton* m_boldBtn = nullptr;
-    IconTextButton* m_italicBtn = nullptr;
-    IconTextButton* m_colorBtn = nullptr;
-    IconTextButton* m_doneBtn = nullptr;
-    // 【新增】对齐按钮
-    IconTextButton* m_alignLeftBtn = nullptr;
-    IconTextButton* m_alignCenterBtn = nullptr;
-    IconTextButton* m_alignRightBtn = nullptr;
-    IconTextButton* m_alignJustifyBtn = nullptr;
-    // 【新增】高亮按钮
-    IconTextButton* m_highlightBtn = nullptr;
-    QToolButton* m_highlightDropBtn = nullptr;
-    // 【新增】下划线按钮
-    IconTextButton* m_underlineBtn = nullptr;
+    // 状态栏
+    QLabel* m_statusFileLabel = nullptr;
+    QToolButton* m_zoomOutBtn = nullptr;
+    QToolButton* m_zoomInBtn = nullptr;
+
     // 【新增】节点操作按钮（始终显示，在公式按钮和编辑按钮之间）
     IconTextButton* m_addSiblingBtn = nullptr;
     IconTextButton* m_addChildBtn = nullptr;
@@ -200,7 +209,6 @@ private:
     QShortcut* m_insertImageShortcut = nullptr;
     QShortcut* m_insertFormulaShortcut = nullptr;
     QShortcut* m_arrangeShortcut = nullptr;
-    bool m_editButtonsVisible = false;
 
     // 【修复】撤销/恢复按钮改为 IconTextButton，支持主题切换
     IconTextButton* m_undoBtn = nullptr;
@@ -212,5 +220,7 @@ private:
     NewUserGuideController* m_newUserGuide = nullptr;
 
 protected:
+    void showEvent(QShowEvent* event) override;
+    void changeEvent(QEvent* event) override;
     void resizeEvent(QResizeEvent* event) override;
 };

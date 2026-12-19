@@ -218,10 +218,12 @@ private:
     QToolButton* m_themeLight = nullptr;
     QToolButton* m_themeDark = nullptr;
     QToolButton* m_themeSystem = nullptr;
+    ToggleSwitch* m_framelessWindowToggle = nullptr;
 
     // 操作页
     QDoubleSpinBox* m_viewportMoveDuration = nullptr;
     SegmentedControl* m_miniMapMode = nullptr;
+    ToggleSwitch* m_autoEditOnSelectToggle = nullptr;
 
     // 操作页 —— 导入 / 导出：三个开关（导出保留图片 / 导入保留图片 / 记住我的选择）。
     // 前两个既是「记住」时直接套用的偏好，也是「每次询问」时弹窗的默认按钮。

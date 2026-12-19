@@ -15,6 +15,11 @@ int main(int argc, char *argv[]) {
         rawArgs.append(QString::fromLocal8Bit(argv[i]));
     }
 
+    // QWindowKit 的无边框模式要求：必须在创建任何 QWidget 之前关闭原生兄弟控件。
+    // 该属性必须在 QApplication 构造前设置，因此即使当前选择系统标题栏也统一开启；
+    // 是否真正使用无边框窗口由设置项 framelessWindow 在启动时决定。
+    QCoreApplication::setAttribute(Qt::AA_DontCreateNativeWidgetSiblings);
+
     QApplication app(argc, argv);
     // 统一 QSettings 命名空间，确保新手指引完成标记与应用其他设置
     // 保存在同一位置，并在不同启动路径间保持一致。
