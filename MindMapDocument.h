@@ -1,0 +1,59 @@
+#pragma once
+
+#include <QJsonObject>
+#include <QString>
+#include <QVector>
+
+// 一张画布的持久化数据：稳定 id、显示名与单根导图 JSON。
+struct CanvasData {
+    QString id;
+    QString name;
+    QJsonObject root;
+};
+
+// 一个 .leap 文档包含至少一张画布。画布列表、名称与活动画布都在这里，
+// 节点树/场景/撤销栈由上层运行时管理，本类只负责文档级数据和文件读写。
+class MindMapDocument {
+public:
+    // 一张带现有默认节点树的画布，名“未命名”。
+    static MindMapDocument createNew();
+    // 读入旧单根或新多画布文件。失败时不修改 out，error 写入非空原因。
+    static bool loadFromFile(const QString& path, MindMapDocument* out, QString* error);
+
+    // 总是写新多画布格式；不修改内存状态（const）。
+    bool saveToFile(const QString& path, QString* error) const;
+
+    QVector<CanvasData> canvases() const;              // 顺序即底部画布栏顺序
+    const CanvasData* canvas(const QString& id) const;
+    QString currentCanvasId() const;
+    // 只改活动画布，不置脏；未知 id 不改任何状态并返回 false。
+    bool setCurrentCanvasId(const QString& id);
+
+    // 新增一张空根画布，插在当前画布之后并切过去。baseName 省略/空白时为“未命名”。
+    QString addCanvas(const QString& baseName = QStringLiteral("未命名"));
+    bool renameCanvas(const QString& id, const QString& name);
+    // 深拷贝源画布，插在源之后并切过去；源不存在时返回空字符串。
+    QString duplicateCanvas(const QString& id);
+    // 最后一张拒绝删除；删除当前时切到相邻画布。返回是否删除。
+    bool removeCanvas(const QString& id);
+    // 回写运行时最新 root JSON；仅节点内容变化，不置文档脏。
+    bool setCanvasRoot(const QString& id, const QJsonObject& root);
+
+    // 仅画布列表/名称/顺序发生过未保存变更；节点编辑脏状态由上层撤销栈管理。
+    bool isDirty() const;
+    void setFileDirty(bool dirty);
+    void markClean();
+
+    QString filePath() const;
+    void setFilePath(const QString& path);
+
+private:
+    int indexOf(const QString& id) const;
+    QString nextCanvasName(const QString& base) const;
+    QString newCanvasId() const;
+
+    QVector<CanvasData> m_canvases;
+    QString m_currentCanvasId;
+    QString m_filePath;
+    bool m_dirty = false;
+};

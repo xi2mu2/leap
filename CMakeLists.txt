@@ -131,6 +131,8 @@ add_executable(leap WIN32
     MindMapMarkdown.h
     MindMapIO.cpp
     MindMapIO.h
+    MindMapDocument.cpp
+    MindMapDocument.h
     MindMapNode.cpp
     MindMapNode.h
     MindMapSummaryItem.cpp
@@ -361,6 +363,19 @@ if(BUILD_TESTING)
         target_link_libraries(mindmap_manifest_signature_test PRIVATE bcrypt)
     endif()
     add_test(NAME mindmap_manifest_signature_test COMMAND mindmap_manifest_signature_test)
+
+    # 多画布文档模型：画布列表/命名/复制/删除、旧单根文件迁移与 v12 格式往返。
+    # 文档模型不依赖 scene/view，但版本检查与 root 校验辅助在 MindMapIO 里，
+    # 因此复用 leap 的源列表（同 mindmap_serialization_cache_test）。
+    add_executable(mindmap_document_test
+        tests/MindMapDocumentTest.cpp ${LEAP_CACHE_TEST_SOURCES})
+    target_include_directories(mindmap_document_test PRIVATE "${CMAKE_SOURCE_DIR}" "${CMAKE_SOURCE_DIR}/libs" "${LEAP_GENERATED_DIR}")
+    target_link_libraries(mindmap_document_test PRIVATE ${LEAP_MAIN_TEST_LINK_LIBS})
+    if(WIN32)
+        target_link_libraries(mindmap_document_test PRIVATE dwmapi bcrypt)
+    endif()
+    add_test(NAME mindmap_document_test COMMAND mindmap_document_test)
+    set_tests_properties(mindmap_document_test PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
     # ReplaceDocumentCommand 往返：插件批量改写文档（LeapDocumentWriter）的底座。
     add_executable(mindmap_document_replace_test

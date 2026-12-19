@@ -20,10 +20,14 @@ public:
         QString detail;
     };
     using LoadProgressCallback = std::function<bool(const LoadProgress&)>;
-    static constexpr int CURRENT_VERSION = 11;
+    static constexpr int CURRENT_VERSION = 12;
     static constexpr const char* FILE_FORMAT = "mindmap";
 
     static QJsonObject serialize(MindMapNode* root, const QString& idPrefix = "1");
+    // 空根画布：只有一个空文本根节点，无 children/summaries。
+    static QJsonObject createEmptyRootJson();
+    // 单根 JSON 的基本校验（非空对象）；不在此处反序列化节点树。
+    static bool isValidRootJson(const QJsonObject& root);
     static MindMapNode* deserialize(const QJsonObject& obj, QGraphicsScene* scene = nullptr,
                                     const LoadProgressCallback& progress = {});
     // errorMessage 非空时，失败原因会写进去（系统错误 + 路径诊断），

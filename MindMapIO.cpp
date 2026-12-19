@@ -23,10 +23,22 @@
 #include <QTextDocument>
 #include <QTextBlock>
 #include <QTextFragment>
+#include <memory>
 
 int MindMapIO::s_loadingDepth = 0;
 
 bool MindMapIO::isLoading() { return s_loadingDepth > 0; }
+
+QJsonObject MindMapIO::createEmptyRootJson() {
+    // 新画布只放一个空文本根节点，不带子节点、概要或默认标题。
+    std::unique_ptr<MindMapNode> root(new MindMapNode(QString()));
+    return serialize(root.get());
+}
+
+bool MindMapIO::isValidRootJson(const QJsonObject& root) {
+    return !root.isEmpty();
+}
+
 static int countNodes(const QJsonObject& obj) {
     int count = 1;
     for (const auto& child : obj.value("children").toArray()) {
