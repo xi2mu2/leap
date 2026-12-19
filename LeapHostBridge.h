@@ -146,6 +146,10 @@ public:
     // 避免侧边栏里出现一个只有标题、下面空着的分组。
     void finishCurrentPlugin();
 
+    // 文档路径的事实来源是文档模型：桥通过这个回调取路径，避免隐藏/旧视图路径过期。
+    // 未设置时回退到视图路径。
+    void setDocumentPathProvider(std::function<QString()> provider);
+
 private:
     QWidget* m_window = nullptr;
     QWidget* m_container = nullptr;
@@ -161,6 +165,7 @@ private:
     // 命令执行落点：把命令名转给 MainWindow 的同名槽。由 MainWindow 在
     // setupPlugins() 里注入（桥接层不直接依赖 MainWindow.h）。
     std::function<bool(const QString&)> m_commandHandler;
+    std::function<QString()> m_documentPathProvider;
     QString m_currentPluginDir;
     // 当前插件的稳定 id（= dll 文件名，不含扩展名）。配置存储按它分段。
     QString m_currentPluginId;

@@ -119,6 +119,10 @@ void LeapHostBridge::setCurrentCanvas(QGraphicsScene* scene, QUndoStack* undoSta
     m_view = view;
 }
 
+void LeapHostBridge::setDocumentPathProvider(std::function<QString()> provider) {
+    m_documentPathProvider = std::move(provider);
+}
+
 void LeapHostBridge::setCurrentPlugin(const QString& dir, const QString& id,
                                       const QString& displayName) {
     m_currentPluginDir = dir;
@@ -479,6 +483,7 @@ bool LeapHostBridge::replaceDocument(const QJsonObject& doc) {
 }
 
 QString LeapHostBridge::currentFilePath() const {
+    if (m_documentPathProvider) return m_documentPathProvider();
     return m_view ? m_view->currentFilePath() : QString();
 }
 

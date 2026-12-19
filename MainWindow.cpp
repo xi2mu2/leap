@@ -662,9 +662,18 @@ void MainWindow::onActivateCanvas(const QString& id) {
 
 void MainWindow::onAddCanvas() {
     if (!m_document || !m_workspace) return;
+    const bool wasDirty = m_document->isDirty();
     const QString id = m_document->addCanvas();
     if (id.isEmpty()) return;
-    m_workspace->activateCanvas(id);
+    if (!m_workspace->activateCanvas(id)) {
+        // 新画布无法创建运行时时回滚，避免底栏高亮与可见画布不一致。
+        m_document->removeCanvas(id);
+        m_document->setFileDirty(wasDirty);
+        refreshCanvasBar();
+        QMessageBox::warning(this, QStringLiteral("新建画布"),
+                             QStringLiteral("无法创建这张画布，已取消本次新建。"));
+        return;
+    }
     refreshCanvasBar();
     if (m_view) m_view->setFocus();
     updateTitle();
@@ -683,10 +692,24 @@ void MainWindow::onRenameCanvas(const QString& id, const QString& name) {
 void MainWindow::onDuplicateCanvas(const QString& id) {
     if (!m_document || !m_workspace) return;
     // 先把所有已加载画布的最新内容写回文档，副本从最新 JSON 深拷贝。
-    if (!m_workspace->syncLoadedCanvases()) return;
+    if (!m_workspace->syncLoadedCanvases()) {
+        QMessageBox::warning(this, QStringLiteral("复制画布"),
+                             QStringLiteral("无法读取当前画布内容，未复制。"));
+        return;
+    }
+    const bool wasDirty = m_document->isDirty();
+    const QString previousCurrentId = m_document->currentCanvasId();
     const QString newId = m_document->duplicateCanvas(id);
     if (!m_document->canvas(newId)) return;
-    m_workspace->activateCanvas(newId);
+    if (!m_workspace->activateCanvas(newId)) {
+        m_document->removeCanvas(newId);
+        if (m_document->canvas(previousCurrentId)) m_document->setCurrentCanvasId(previousCurrentId);
+        m_document->setFileDirty(wasDirty);
+        refreshCanvasBar();
+        QMessageBox::warning(this, QStringLiteral("复制画布"),
+                             QStringLiteral("无法显示复制出的画布，已取消本次复制。"));
+        return;
+    }
     refreshCanvasBar();
     if (m_view) m_view->setFocus();
     updateTitle();
@@ -957,6 +980,10 @@ void MainWindow::applyPluginSidebarTheme(bool dark) {
 void MainWindow::setupPlugins() {
     m_pluginHost = new LeapHostBridge(this, m_pluginSidebarBody, m_fileMenu,
                                       m_scene, m_undoStack, m_view, this);
+    // 插件读取当前文件路径时以文档模型为准，避免隐藏/旧视图保存的路径副本过期。
+    m_pluginHost->setDocumentPathProvider([this]() {
+        return m_document ? m_document->filePath() : QString();
+    });
     // 插件命令落点：桥接层不 include MainWindow.h，由这里注入。
     m_pluginHost->setCommandHandler([this](const QString& commandId) -> bool {
         if (commandId == QLatin1String("new")) { onNew(); return true; }
@@ -1970,6 +1997,16 @@ bool MainWindow::performOpen(const QString& filePath) {
     if (choice == MainWindow::SaveChoice::Discarded) {
         deleteBackupForFile(m_document ? m_document->filePath() : QString());
     }
+    // 先读入再询问保存的流程有个顺序陷阱：如果用户选择保存，工作区会把当前修改
+    // 写回磁盘（可能正是 pathToOpen 这个文件），而 loaded 仍是保存前读出的旧内容。
+    // 因此保存成功后必须重新读取一次待打开文件，避免用旧内容覆盖刚保存的修改。
+    if (choice == MainWindow::SaveChoice::Saved) {
+        if (!MindMapDocument::loadFromFile(pathToOpen, &loaded, &loadError)) {
+            qWarning().noquote() << "[open] reload failed after save:" << pathToOpen << loadError;
+            QMessageBox::warning(this, QString("打开失败"), QString("保存后无法重新读取文件。"));
+            return false;
+        }
+    }
 
     // 恢复自动备份时，文档路径仍指向原文件，并把文档标脏，让用户保存时写回原文件；
     // 原来的做法是压一条“恢复自动备份”撤销命令，现在文档级脏状态同样会触发保存询问。
@@ -2702,6 +2739,9 @@ bool MainWindow::appendImportedCanvas(const QJsonObject& rootJson, const QString
     }
     delete probe;
 
+    // 先记录导入前的文档状态，供失败回滚恢复；addCanvas 会插入新画布并切走当前画布。
+    const QString previousCurrentId = m_document->currentCanvasId();
+    const bool wasDirty = m_document->isDirty();
     // 导入文件只提供画布名（不含扩展名）；空名回退到固定名称，重名由文档自动编号。
     QString baseName = QFileInfo(sourceFileName).completeBaseName().trimmed();
     if (baseName.isEmpty()) baseName = QStringLiteral("导入的画布");
@@ -2711,19 +2751,31 @@ bool MainWindow::appendImportedCanvas(const QJsonObject& rootJson, const QString
     // addCanvas 创建的是空根画布；在激活前把导入内容写进这张新画布。原画布及
     // 其撤销栈完全不动，导入也不会清空当前文档路径（保存时随当前文档一起写入）。
     if (!m_document->setCanvasRoot(newId, rootJson)) {
-        // 回滚刚追加的空画布，保持文档与原画布不变。
+        // 回滚刚追加的空画布，并恢复导入前的脏状态与当前画布，保证文档看起来没变。
         if (m_document->removeCanvas(newId)) m_workspace->releaseCanvas(newId);
+        m_document->setFileDirty(wasDirty);
         refreshCanvasBar();
         QMessageBox::warning(this, QStringLiteral("导入失败"),
                              QStringLiteral("内容解析成功，但无法生成思维导图节点。"));
         return false;
     }
-    m_workspace->activateCanvas(newId);
+    if (!m_workspace->activateCanvas(newId)) {
+        // 新画布内容已写入文档但运行时加载失败：把文档当前画布切回导入前那张，
+        // 避免标题/高亮与可见视图不一致；画布保留，用户仍可在底栏重试切换。
+        if (m_document->canvas(previousCurrentId)) {
+            m_document->setCurrentCanvasId(previousCurrentId);
+        }
+        refreshCanvasBar();
+        QMessageBox::warning(this, QStringLiteral("导入失败"),
+                             QStringLiteral("新画布已添加，但暂时无法显示，请稍后切换重试。"));
+        return false;
+    }
     refreshCanvasBar();
     updateTitle();
     if (m_view) m_view->setFocus();
 
-    QString message = QStringLiteral("已从 %1 导入为一张新画布“%2”。").arg(sourceFileName, baseName);
+    const QString canvasName = m_document->canvas(newId) ? m_document->canvas(newId)->name : baseName;
+    QString message = QStringLiteral("已从 %1 导入为一张新画布“%2”。").arg(sourceFileName, canvasName);
     if (!warnings.isEmpty()) {
         message += QStringLiteral("\n\n以下内容在导入时被降级或忽略：\n· ") +
                    warnings.join(QStringLiteral("\n· "));
@@ -3018,6 +3070,9 @@ void MainWindow::applyTheme(bool dark) {
 
     // 2. 主窗口自绘标题栏、命令栏、状态栏、菜单和按钮
     updateWindowChrome(dark);
+    // 系统标题栏模式下也同步原生标题栏的明暗（此前该调用已在重构中丢失，
+    // 导致系统标题栏不随主题切换）。
+    setWindowsTitleBarDark(dark);
     // 侧边栏与画布同处一层，滚动条与背景各自套一份同样的样式，
     // 否则深色模式下侧边栏会是一条亮色竖条。
     applyPluginSidebarTheme(dark);
