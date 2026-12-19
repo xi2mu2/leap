@@ -112,9 +112,9 @@ private:
     // 导出/导入时询问「是否保留图片」；返回 0 取消、1 仅文字、2 保留图片
     int askImageExportChoice(int imageCount, qint64 imageBytes, bool* remember);
     int askImageImportChoice(int imageCount, bool* remember);
-    // 用一份 MindMapIO 根节点 JSON 替换当前文档（失败时回滚到原文档）
-    bool replaceDocumentWithJson(const QJsonObject& rootJson, const QString& sourceFileName,
-                                 const QString& actionLabel, const QStringList& warnings);
+    // 把一份导入格式的根节点 JSON 追加为当前文档的一张新画布并切过去（失败时保留原文档）。
+    bool appendImportedCanvas(const QJsonObject& rootJson, const QString& sourceFileName,
+                              const QStringList& warnings);
     // 交给 CanvasWorkspace 按需创建的每个画布视图接线（save/open/new、向导、缩放、选中、插件事件）。
     void onCanvasViewCreated(MindMapView* view);
     // 把 m_scene/m_view/m_undoStack 同步为当前画布，并刷新撤销按钮、缩放、插件桥、标题脏点。

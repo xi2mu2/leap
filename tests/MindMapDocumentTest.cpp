@@ -554,6 +554,42 @@ static int currentDirtyAndRootChecks() {
     return 0;
 }
 
+static int importedCanvasChecks() {
+    MindMapDocument document = MindMapDocument::createNew();
+    const QString firstId = document.currentCanvasId();
+    document.setFilePath(QStringLiteral("existing.leap"));
+    document.markClean();
+
+    // 模拟“导入追加”：先用自定义基名新增一张空画布，再写入解析得到的根 JSON。
+    const QJsonObject importedRoot = serializedRoot(QStringLiteral("导入根"), {QStringLiteral("导入子")});
+    const QString secondId = document.addCanvas(QStringLiteral("大纲"));
+    CHECK(!secondId.isEmpty());
+    CHECK(document.isDirty());
+    CHECK(document.currentCanvasId() == secondId);
+    CHECK(document.filePath() == QStringLiteral("existing.leap"));
+    CHECK(document.canvas(firstId)->root != importedRoot);
+    const int firstIndex = canvasIndex(document, firstId);
+    const int secondIndex = canvasIndex(document, secondId);
+    CHECK(secondIndex == firstIndex + 1);
+    CHECK(document.setCanvasRoot(secondId, importedRoot));
+    CHECK(document.canvas(secondId)->root == importedRoot);
+    CHECK(document.currentCanvasId() == secondId);
+
+    // 同名导入由文档自动编号，原画布不变。
+    const QString thirdId = document.addCanvas(QStringLiteral("大纲"));
+    CHECK(thirdId != secondId);
+    CHECK(document.canvas(thirdId)->name == QStringLiteral("大纲 2"));
+    CHECK(document.canvas(secondId)->root == importedRoot);
+    CHECK(document.canvas(firstId)->root != importedRoot);
+
+    // 切回原画布后，导入的画布内容仍保留；路径没被导入清空。
+    CHECK(document.setCurrentCanvasId(firstId));
+    CHECK(!document.isDirty() == false);
+    CHECK(document.canvas(thirdId)->root.value("children").toArray().isEmpty());
+    CHECK(document.filePath() == QStringLiteral("existing.leap"));
+    return 0;
+}
+
 static int legacyMigrationChecks() {
     QTemporaryDir dir;
     CHECK(dir.isValid());
@@ -1001,6 +1037,7 @@ int main(int argc, char** argv) {
     CHECK(duplicateChecks() == 0);
     CHECK(removeChecks() == 0);
     CHECK(currentDirtyAndRootChecks() == 0);
+    CHECK(importedCanvasChecks() == 0);
     CHECK(legacyMigrationChecks() == 0);
     CHECK(multiCanvasFormatChecks() == 0);
     CHECK(loadFailureChecks() == 0);

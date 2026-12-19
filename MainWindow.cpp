@@ -2579,10 +2579,7 @@ bool MainWindow::performImportMermaid(const QString& filePath) {
         return false;
     }
 
-    // 任务 3 仍保持旧的"导入 = 替换文档"语义，但改走文档+工作区生命周期，
-    // 不再直接操作单根场景。任务 5 会把这里改成向当前文档追加一张画布。
-    return replaceDocumentWithJson(parsed.rootJson, QFileInfo(filePath).fileName(),
-                                   QStringLiteral("从 Mermaid 导入"), parsed.warnings);
+    return appendImportedCanvas(parsed.rootJson, QFileInfo(filePath).fileName(), parsed.warnings);
 }
 
 namespace {
@@ -2688,9 +2685,9 @@ int MainWindow::askImageImportChoice(int imageCount, bool* remember) {
     return 0;
 }
 
-bool MainWindow::replaceDocumentWithJson(const QJsonObject& rootJson, const QString& sourceFileName,
-                                         const QString& actionLabel, const QStringList& warnings) {
-    Q_UNUSED(actionLabel);
+bool MainWindow::appendImportedCanvas(const QJsonObject& rootJson, const QString& sourceFileName,
+                                      const QStringList& warnings) {
+    if (!m_document || !m_workspace) return false;
     // 先验证 JSON 能生成节点树：失败时当前文档一个字节都不动，也不需要保存询问。
     if (!MindMapIO::isValidRootJson(rootJson)) {
         QMessageBox::warning(this, QStringLiteral("导入失败"),
@@ -2705,29 +2702,28 @@ bool MainWindow::replaceDocumentWithJson(const QJsonObject& rootJson, const QStr
     }
     delete probe;
 
-    auto choice = askSaveChanges();
-    if (choice == MainWindow::SaveChoice::Cancelled) return false;
-    const QString previousFilePath = m_document ? m_document->filePath() : QString();
-    if (choice == MainWindow::SaveChoice::Discarded) {
-        deleteBackupForFile(previousFilePath);
+    // 导入文件只提供画布名（不含扩展名）；空名回退到固定名称，重名由文档自动编号。
+    QString baseName = QFileInfo(sourceFileName).completeBaseName().trimmed();
+    if (baseName.isEmpty()) baseName = QStringLiteral("导入的画布");
+    const QString newId = m_document->addCanvas(baseName);
+    if (newId.isEmpty()) return false;
+
+    // addCanvas 创建的是空根画布；在激活前把导入内容写进这张新画布。原画布及
+    // 其撤销栈完全不动，导入也不会清空当前文档路径（保存时随当前文档一起写入）。
+    if (!m_document->setCanvasRoot(newId, rootJson)) {
+        // 回滚刚追加的空画布，保持文档与原画布不变。
+        if (m_document->removeCanvas(newId)) m_workspace->releaseCanvas(newId);
+        refreshCanvasBar();
+        QMessageBox::warning(this, QStringLiteral("导入失败"),
+                             QStringLiteral("内容解析成功，但无法生成思维导图节点。"));
+        return false;
     }
-
-    // 任务 3 仍按旧的“导入 = 单张新文档”语义工作，但走文档+工作区生命周期：
-    // 解析数据成为一张画布的文档。导入的是别人格式的文件，不沿用旧文档路径，
-    // 首次保存时再问位置，免得把 leap 内容直接覆盖到 .md/.mmd 上。
-    // 任务 5 会把它改成向当前文档追加画布并保留路径。
-    MindMapDocument imported = MindMapDocument::createNew();
-    imported.setCanvasRoot(imported.currentCanvasId(), rootJson);
-    imported.setFileDirty(true);
-    imported.setFilePath(QString());
-
-    replaceDocument(new MindMapDocument(imported));
+    m_workspace->activateCanvas(newId);
+    refreshCanvasBar();
     updateTitle();
-    if (m_pluginHost) m_pluginHost->notifyDocumentLoaded(QString());
+    if (m_view) m_view->setFocus();
 
-    QString message = QStringLiteral("已从 %1 导入。\n\n注意：这份文档还没有保存成 leap 文件，"
-                                     "保存时请另选位置。")
-                          .arg(sourceFileName);
+    QString message = QStringLiteral("已从 %1 导入为一张新画布“%2”。").arg(sourceFileName, baseName);
     if (!warnings.isEmpty()) {
         message += QStringLiteral("\n\n以下内容在导入时被降级或忽略：\n· ") +
                    warnings.join(QStringLiteral("\n· "));
@@ -2795,13 +2791,12 @@ bool MainWindow::performImportOutline(const QString& filePath) {
         QMessageBox::warning(this, QStringLiteral("导入失败"), message);
         return false;
     }
-    return replaceDocumentWithJson(parsed.rootJson, QFileInfo(filePath).fileName(),
-                                   QStringLiteral("从 Markdown 导入"), parsed.warnings);
+    return appendImportedCanvas(parsed.rootJson, QFileInfo(filePath).fileName(), parsed.warnings);
 }
 
 void MainWindow::onImportOutline() {
-    // 先选文件并解析；真正的保存确认在 replaceDocumentWithJson() 里只问一次，
-    // 解析失败或图文选择取消时不会打扰当前文档。
+    // 先选文件并解析；解析失败或图文选择取消时不会打扰当前文档。
+    // 导入成功的是当前文档的一张新画布，不会弹出保存询问或覆盖当前内容。
     const QString filePath = QFileDialog::getOpenFileName(
         this, QStringLiteral("导入大纲"),
         QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation),
