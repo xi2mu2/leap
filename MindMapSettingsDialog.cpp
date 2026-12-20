@@ -1609,6 +1609,11 @@ QWidget* MindMapSettingsDialog::buildFooter() {
     layout->setContentsMargins(20, 0, 20, 0);
     layout->setSpacing(10);
 
+    m_applyAllButton = new QPushButton(QStringLiteral("应用到所有画布"), footer);
+    m_applyAllButton->setCursor(Qt::PointingHandCursor);
+    m_applyAllButton->setToolTip(QStringLiteral("把当前画布格式应用到文档中所有已有画布"));
+    layout->addWidget(m_applyAllButton);
+
     m_restoreButton = new QPushButton(QStringLiteral("恢复此层级默认值"), footer);
     m_restoreButton->setObjectName(QStringLiteral("ghostButton"));
     m_restoreButton->setCursor(Qt::PointingHandCursor);
@@ -1617,19 +1622,17 @@ QWidget* MindMapSettingsDialog::buildFooter() {
     layout->addStretch(1);
 
     auto* cancelButton = new QPushButton(QStringLiteral("取消"), footer);
-    m_applyButton = new QPushButton(QStringLiteral("应用"), footer);
     auto* okButton = new QPushButton(QStringLiteral("确定"), footer);
     okButton->setObjectName(QStringLiteral("primaryButton"));
     okButton->setDefault(true);
-    for (auto* button : {cancelButton, m_applyButton, okButton}) {
+    for (auto* button : {m_applyAllButton, cancelButton, okButton}) {
         button->setCursor(Qt::PointingHandCursor);
     }
     layout->addWidget(cancelButton);
-    layout->addWidget(m_applyButton);
     layout->addWidget(okButton);
 
     connect(cancelButton, &QPushButton::clicked, this, &MindMapSettingsDialog::reject);
-    connect(m_applyButton, &QPushButton::clicked, this, [this] { applyChanges(); });
+    connect(m_applyAllButton, &QPushButton::clicked, this, &MindMapSettingsDialog::applyStylesToAllCanvases);
     connect(okButton, &QPushButton::clicked, this, [this] {
         applyChanges();
         accept();
@@ -1772,16 +1775,28 @@ void MindMapSettingsDialog::refreshLevelChrome(int pageIndex) {
         // 插件页插到前面时不会误显示预览面板。
         m_previewPanel->setVisible(def.stylePage);
         m_restoreButton->setVisible(def.stylePage);
+        m_applyAllButton->setVisible(def.stylePage);
         if (def.stylePage) refreshPreview();
     } else {
         m_previewPanel->setVisible(false);
         m_restoreButton->setVisible(false);
+        m_applyAllButton->setVisible(false);
     }
 }
 
 void MindMapSettingsDialog::restoreLevelDefaults() {
     currentStyle() = MindMapLevelStyles::defaultFor(levelKey());
     loadCurrentStyle();
+}
+
+void MindMapSettingsDialog::applyStylesToAllCanvases() {
+    if (!m_root) return;
+    // 以对话框中的当前编辑值为准（含尚未点确定的层级样式/彩虹改动）。
+    updateStyleFromControls();
+    m_appliedStyles = m_editStyles;
+    // 这次套用已经生效；之后点“确定”不应再为当前画布重复产生一次“修改节点样式”撤销。
+    m_originalStyles = m_editStyles;
+    emit stylesAppliedToAllCanvases(m_editStyles);
 }
 
 void MindMapSettingsDialog::applyChanges() {

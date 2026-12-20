@@ -128,6 +128,46 @@ private:
     std::function<void()> m_refresh;
 };
 
+// 「应用到所有画布」：一次撤销/重做让所有被修改的画布一起回退/重做。
+// 命令只存画布 id 与样式快照，执行时按 id 找当前文档里的画布，删除过的画布自动跳过。
+class ApplyStylesToAllCanvasesCommand final : public QUndoCommand {
+public:
+    struct Change {
+        QString canvasId;
+        MindMapLevelStyles before;
+        MindMapLevelStyles after;
+    };
+    ApplyStylesToAllCanvasesCommand(QVector<Change> changes, bool previousDocumentDirty,
+                                    std::function<bool(const QString&, const MindMapLevelStyles&)> apply,
+                                    std::function<void(bool)> setDocumentDirty,
+                                    std::function<void()> refresh)
+        : m_changes(std::move(changes)), m_previousDocumentDirty(previousDocumentDirty),
+          m_apply(std::move(apply)), m_setDocumentDirty(std::move(setDocumentDirty)),
+          m_refresh(std::move(refresh)) {
+        setText(QStringLiteral("将画布格式应用到所有画布"));
+    }
+    void undo() override {
+        for (int i = m_changes.size() - 1; i >= 0; --i) {
+            if (m_apply) m_apply(m_changes.at(i).canvasId, m_changes.at(i).before);
+        }
+        if (m_setDocumentDirty) m_setDocumentDirty(m_previousDocumentDirty);
+        if (m_refresh) m_refresh();
+    }
+    void redo() override {
+        for (const Change& change : m_changes) {
+            if (m_apply) m_apply(change.canvasId, change.after);
+        }
+        if (m_setDocumentDirty) m_setDocumentDirty(true);
+        if (m_refresh) m_refresh();
+    }
+private:
+    QVector<Change> m_changes;
+    bool m_previousDocumentDirty = false;
+    std::function<bool(const QString&, const MindMapLevelStyles&)> m_apply;
+    std::function<void(bool)> m_setDocumentDirty;
+    std::function<void()> m_refresh;
+};
+
 
 static QString buildEulaText() {
     QStringList lines;
@@ -1658,6 +1698,49 @@ void MainWindow::openSettingsAtPage(const QString& pageId) {
                                                      refreshAfterStyleChange));
         } else {
             refreshAfterStyleChange();
+        }
+    });
+    // 「应用到所有画布」：只处理当前文档已有的画布（含隐藏、未加载）。未加载画布没有
+    // 运行时，直接更新其持久化 root JSON 里的 styles 字段；一次撤销/重做让全部画布一起回退。
+    auto applyStylesToCanvas = [this](const QString& canvasId,
+                                      const MindMapLevelStyles& styles) -> bool {
+        if (!m_document || !m_workspace) return false;
+        if (!m_document->canvas(canvasId)) return false;
+        if (m_workspace->applyStylesToLoadedCanvas(canvasId, styles)) return true;
+        // 未加载：从持久化 JSON 读出并替换 styles。
+        QJsonObject root = m_document->canvas(canvasId)->root;
+        root["styles"] = styles.toJson();
+        return m_document->setCanvasRoot(canvasId, root);
+    };
+    connect(&dialog, &MindMapSettingsDialog::stylesAppliedToAllCanvases, this,
+            [this, refreshAfterStyleChange, applyStylesToCanvas](const MindMapLevelStyles& styles) {
+        if (!m_document || !m_workspace) return;
+        QVector<ApplyStylesToAllCanvasesCommand::Change> changes;
+        const QVector<CanvasData> canvases = m_document->canvases();
+        for (const CanvasData& canvas : canvases) {
+            MindMapLevelStyles before;
+            if (!m_workspace->loadedCanvasStyles(canvas.id, &before)) {
+                before = MindMapLevelStyles::fromJson(canvas.root.value("styles").toObject());
+            }
+            if (before.toJson() == styles.toJson()) continue;
+            changes.append({canvas.id, before, styles});
+        }
+        if (changes.isEmpty()) return;
+        auto setDocumentDirty = [this](bool dirty) {
+            if (m_document) m_document->setFileDirty(dirty);
+        };
+        auto refresh = [this, refreshAfterStyleChange]() {
+            refreshAfterStyleChange();
+            updateTitle();
+        };
+        if (m_undoStack) {
+            const bool previousDirty = m_document ? m_document->isDirty() : false;
+            m_undoStack->push(new ApplyStylesToAllCanvasesCommand(
+                changes, previousDirty, applyStylesToCanvas, setDocumentDirty, refresh));
+        } else {
+            for (const auto& change : changes) applyStylesToCanvas(change.canvasId, styles);
+            setDocumentDirty(true);
+            refresh();
         }
     });
     connect(&dialog, &MindMapSettingsDialog::layoutRefreshRequested, this,

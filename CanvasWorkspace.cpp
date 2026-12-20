@@ -385,6 +385,47 @@ QVector<MindMapView*> CanvasWorkspace::loadedViews() const {
     return views;
 }
 
+bool CanvasWorkspace::applyStylesToLoadedCanvas(const QString& id, const MindMapLevelStyles& styles) {
+    Runtime* rt = runtime(id);
+    if (!rt || !rt->scene) return false;
+    MindMapNode* root = nullptr;
+    for (QGraphicsItem* item : rt->scene->items()) {
+        if (auto* node = dynamic_cast<MindMapNode*>(item)) {
+            if (!node->parentNode()) { root = node; break; }
+        }
+    }
+    if (!root) return false;
+
+    ScopedNodeUndoStack binding(rt->stack);
+    root->applyLevelStyles(styles);
+    if (rt->view) {
+        rt->view->relayoutKeepingViewport(root);
+        rt->view->ensureSceneRectContains();
+    } else {
+        root->clearEdges();
+        root->layoutTree(0, 0);
+        root->adjustLayout();
+        root->updateAllSummaryGeometry();
+        root->updateAllEdges();
+    }
+    rt->scene->update();
+    return true;
+}
+
+bool CanvasWorkspace::loadedCanvasStyles(const QString& id, MindMapLevelStyles* styles) const {
+    Runtime* rt = runtime(id);
+    if (!rt || !rt->scene || !styles) return false;
+    for (QGraphicsItem* item : rt->scene->items()) {
+        if (auto* node = dynamic_cast<MindMapNode*>(item)) {
+            if (!node->parentNode()) {
+                *styles = node->levelStyles();
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 QGraphicsScene* CanvasWorkspace::currentScene() const {
     Runtime* rt = currentRuntime();
     return rt ? rt->scene : nullptr;

@@ -56,6 +56,8 @@ public slots:
 signals:
     void themeChanged(bool dark);
     void stylesApplied(const MindMapLevelStyles& before, const MindMapLevelStyles& after);
+    // 把当前对话框中的整套（全部层级 + 彩虹）样式应用到文档所有已有画布。
+    void stylesAppliedToAllCanvases(const MindMapLevelStyles& styles);
     void layoutRefreshRequested();
     // 小地图显示方式变化，需要立刻生效（不必等对话框关闭）。
     void miniMapModeChanged();
@@ -116,6 +118,7 @@ private:
     void refreshPreview();
     void refreshLevelChrome(int pageIndex);
     void restoreLevelDefaults();
+    void applyStylesToAllCanvases();
     void applyChanges();
 
     // ===== 彩虹分支 =====
@@ -236,7 +239,7 @@ private:
     QLabel* m_previewLevelLabel = nullptr;
     StylePreviewWidget* m_preview = nullptr;
     QPushButton* m_restoreButton = nullptr;
-    QPushButton* m_applyButton = nullptr;
+    QPushButton* m_applyAllButton = nullptr;
 
     // 插件页
     QList<PluginLoadRecord> m_plugins;

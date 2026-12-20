@@ -3,6 +3,8 @@
 #include <QVector>
 #include <QWidget>
 
+#include "MindMapStyle.h"
+
 class MindMapDocument;
 class MindMapView;
 class QGraphicsScene;
@@ -46,6 +48,12 @@ public:
     int loadedCanvasCount() const;
     // 所有已加载视图（含隐藏画布）。供主题切换等文档级刷新遍历，不改变当前画布。
     QVector<MindMapView*> loadedViews() const;
+
+    // 把一套层级样式套到指定画布的已加载运行时上（未加载返回 false），并保持
+    // 该画布的视野位置。供「应用到所有画布」按画布逐个套用。
+    bool applyStylesToLoadedCanvas(const QString& id, const MindMapLevelStyles& styles);
+    // 读取已加载画布根节点当前保存的层级样式；未加载返回 false。
+    bool loadedCanvasStyles(const QString& id, MindMapLevelStyles* styles) const;
 
     // 将所有已加载画布的撤销栈标记为 clean（保存成功后调用）。未加载画布不受影响；
     // 每个真正发生状态变化的栈会如常触发 canvasModifiedChanged。

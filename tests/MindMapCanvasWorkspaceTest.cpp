@@ -792,6 +792,59 @@ static int releaseSharedSceneTreeDoesNotDoubleFree() {
     return 0;
 }
 
+// 应用到所有画布：已加载（当前+隐藏）和未加载画布都能拿到同一套样式，
+// 未加载画布通过文档 JSON 更新，且不因套样式而改动撤销栈状态。
+static int applyStylesAcrossCanvases() {
+    MindMapDocument document;
+    QString a, b, c;
+    populateDocument(document, &a, &b, &c);
+
+    CanvasWorkspace workspace;
+    showAndLoad(workspace, document);
+    CHECK(workspace.loadedCanvasCount() == 1);
+    CHECK(workspace.activateCanvas(b));
+    CHECK(workspace.loadedCanvasCount() == 2);
+    CHECK(workspace.activateCanvas(a));
+
+    MindMapLevelStyles styles;
+    styles.root.fontPointSize = 31;
+    styles.root.fillColor = QColor(QStringLiteral("#123456"));
+    styles.firstChild.fontPointSize = 22;
+    styles.deeper.fontPointSize = 13;
+    styles.rainbow.enabled = true;
+
+    // 已加载画布（当前 A、隐藏 B）套用成功，未加载 C 返回 false。
+    CHECK(workspace.applyStylesToLoadedCanvas(a, styles));
+    CHECK(workspace.applyStylesToLoadedCanvas(b, styles));
+    CHECK(!workspace.applyStylesToLoadedCanvas(c, styles));
+
+    MindMapLevelStyles readA;
+    CHECK(workspace.loadedCanvasStyles(a, &readA));
+    CHECK(readA.root.fontPointSize == 31);
+    CHECK(readA.root.fillColor == QColor(QStringLiteral("#123456")));
+    CHECK(readA.rainbow.enabled);
+    MindMapNode* rootA = rootOf(workspace.currentScene());
+    CHECK(rootA && rootA->levelStyles().root.fontPointSize == 31);
+    CHECK(rootA->levelStyles().firstChild.fontPointSize == 22);
+
+    // 隐藏画布 B 同样已换样式。
+    CHECK(workspace.activateCanvas(b));
+    MindMapLevelStyles readB;
+    CHECK(workspace.loadedCanvasStyles(b, &readB));
+    CHECK(readB.root.fontPointSize == 31);
+    CHECK(rootOf(workspace.currentScene())->levelStyles().root.fontPointSize == 31);
+
+    // 未加载画布 C 仍读不出运行时样式；其文档 JSON 可被上层替换 styles。
+    MindMapLevelStyles readC;
+    CHECK(!workspace.loadedCanvasStyles(c, &readC));
+
+    // 套样式本身不应改变撤销栈 clean 状态（A/B 无用户编辑）。
+    CHECK(workspace.currentUndoStack() && workspace.currentUndoStack()->isClean());
+    CHECK(!workspace.canvasHasUnsavedChanges(a));
+    CHECK(!workspace.canvasHasUnsavedChanges(b));
+    return 0;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -805,6 +858,7 @@ int main(int argc, char** argv) {
     CHECK(releaseCleansRuntimesAndCurrentSelection() == 0);
     CHECK(releaseAllIsSafeWhenReplacingDocument() == 0);
     CHECK(releaseSharedSceneTreeDoesNotDoubleFree() == 0);
+    CHECK(applyStylesAcrossCanvases() == 0);
     qDebug() << "MindMapCanvasWorkspaceTest passed";
     return 0;
 }
