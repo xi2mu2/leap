@@ -149,6 +149,45 @@ int multiCutKeepsClipboard() {
     return 0;
 }
 
+// 多选复制后粘贴：新父节点的直接子节点保持原树顺序，节点内部子树顺序也不变。
+int pastePreservesTreeOrder() {
+    Fixture f;
+    // 给 A、C 各挂两个子节点，确认粘贴时只排顶层列表、子树顺序保持原样。
+    auto* a1 = new MindMapNode(QStringLiteral("A1"));
+    auto* a2 = new MindMapNode(QStringLiteral("A2"));
+    f.scene.addItem(a1);
+    f.scene.addItem(a2);
+    f.children.at(0)->addChild(a1);
+    f.children.at(0)->addChild(a2);
+    auto* c1 = new MindMapNode(QStringLiteral("C1"));
+    auto* c2 = new MindMapNode(QStringLiteral("C2"));
+    f.scene.addItem(c1);
+    f.scene.addItem(c2);
+    f.children.at(2)->addChild(c1);
+    f.children.at(2)->addChild(c2);
+    f.root->layoutTree(0, 0);
+    f.root->adjustLayout();
+    f.root->updateAllEdges();
+
+    f.selectAllChildren();
+    sendKey(*f.view, Qt::Key_C);
+
+    MindMapNode* target = f.addTarget();
+    f.selectOnly(target);
+    sendKey(*f.view, Qt::Key_V);
+
+    // 直接子节点：A B C D（而不是 Z 序的 D C B A）。
+    CHECK(childTexts(target) == (QStringList{QStringLiteral("A"), QStringLiteral("B"),
+                                             QStringLiteral("C"), QStringLiteral("D")}));
+    // 每个节点的内部子树顺序不受顶层排序影响。
+    CHECK(childTexts(target->childNodes().at(0)) ==
+          (QStringList{QStringLiteral("A1"), QStringLiteral("A2")}));
+    CHECK(childTexts(target->childNodes().at(2)) ==
+          (QStringList{QStringLiteral("C1"), QStringLiteral("C2")}));
+    CHECK(target->childNodes().at(1)->childNodes().isEmpty());
+    return 0;
+}
+
 // 仅图片（无节点格式）仍回退到图片粘贴。
 int imageOnlyStillPastesImage() {
     Fixture f;
@@ -173,6 +212,7 @@ int main(int argc, char** argv) {
     if (nodeClipboardBeatsImage() != 0) return 1;
     if (singleNodeCopyPaste() != 0) return 1;
     if (multiCutKeepsClipboard() != 0) return 1;
+    if (pastePreservesTreeOrder() != 0) return 1;
     if (imageOnlyStillPastesImage() != 0) return 1;
     qInfo() << "MindMapClipboardTest passed";
     return 0;

@@ -44,6 +44,7 @@
 #include <QTextStream>
 #include <QToolTip>
 #include <QVector>
+#include <QSet>
 #include <limits>
 #include <cmath>
 
@@ -1239,14 +1240,52 @@ void MindMapView::updateSummaryCoverHover(const QPoint& viewportPos) {
     }
 }
 
+// 多选剪贴板里顶层节点的排列顺序必须来自节点树本身，而不是 scene()->items() 的 Z 序。
+// 后者从上层到下层返回，会把 A/B/C/D 变成 D/C/B/A；粘贴按剪贴板数组顺序逐个挂到
+// 目标父节点上，于是新父节点的直接子节点就倒序了。节点内部子树由 serialize 按
+// childNodes() 递归保存，本身不受影响，因此这里只排序顶层列表。
+static void collectSelectedRootsInTreeOrder(MindMapNode* node,
+                                            const QSet<MindMapNode*>& selected,
+                                            QSet<MindMapNode*>& visited,
+                                            QVector<MindMapNode*>& ordered) {
+    if (!node || visited.contains(node)) return;
+    visited.insert(node);
+    if (selected.contains(node)) ordered.append(node);
+    const QVector<MindMapNode*> children = node->childNodes();
+    for (MindMapNode* child : children) {
+        collectSelectedRootsInTreeOrder(child, selected, visited, ordered);
+    }
+    const QVector<MindMapNode*> summaries = node->summaryNodes();
+    for (MindMapNode* summary : summaries) {
+        collectSelectedRootsInTreeOrder(summary, selected, visited, ordered);
+    }
+}
+
 void MindMapView::copySelectedNodesToClipboard() {
-    QVector<MindMapNode*> nodes = selectedRootNodes();
-    if (nodes.isEmpty()) return;
+    const QVector<MindMapNode*> selected = selectedRootNodes();
+    if (selected.isEmpty()) return;
+
+    QSet<MindMapNode*> selectedSet;
+    for (MindMapNode* node : selected) {
+        if (node && !node->isEditing()) selectedSet.insert(node);
+    }
+    if (selectedSet.isEmpty()) return;
+
+    // 从选中节点的根开始做先序 DFS，得到与原树一致的顶层顺序；跨父节点的多选也
+    // 按其在整个导图中的位置排列，而不是按 Z 序。
+    QVector<MindMapNode*> ordered;
+    QSet<MindMapNode*> visited;
+    for (MindMapNode* node : selected) {
+        if (node) collectSelectedRootsInTreeOrder(node->getRoot(), selectedSet, visited, ordered);
+    }
+    // 理论上上面的遍历已覆盖所有选中节点；兜底防止极端结构下漏项。
+    for (MindMapNode* node : selected) {
+        if (selectedSet.contains(node) && !ordered.contains(node)) ordered.append(node);
+    }
 
     QJsonArray payload;
     int index = 1;
-    for (MindMapNode* node : nodes) {
-        if (!node || node->isEditing()) continue;
+    for (MindMapNode* node : ordered) {
         payload.append(MindMapIO::serialize(node, QStringLiteral("clipboard_%1").arg(index++)));
     }
     if (payload.isEmpty()) return;
