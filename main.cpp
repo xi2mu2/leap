@@ -3,6 +3,7 @@
 #include <QStringList>
 #include <QSettings>
 #include <QTimer>
+#include <functional>
 #include "MainWindow.h"
 #include "StartupDialog.h"
 #include "LeapVersion.h"
@@ -42,30 +43,56 @@ int main(int argc, char *argv[]) {
     }
 
     MainWindow window;
-    auto showStartupDialog = [&]() {
+    bool guideScheduled = false;
+    auto scheduleNewUserGuide = [&]() {
+        if (guideScheduled) return;
+        if (QSettings().value(QStringLiteral("newUserGuideCompleted"), false).toBool()) return;
+        guideScheduled = true;
+        QTimer::singleShot(0, &window, &MainWindow::startNewUserGuide);
+    };
+
+    std::function<void()> showStartupDialog;
+    bool launchCancelled = false;
+    // 启动时先让主窗口真实显示出来，再在事件循环里打开文件，加载浮层才有机会绘制。
+    // 打开失败则回到启动界面（此时主窗口保持显示，和普通“打开”失败的处理一致）。
+    auto openAfterWindowShown = [&](const QString& path) {
+        window.show();
+        QTimer::singleShot(0, &window, [&, path]() {
+            if (!window.isVisible()) return;
+            if (window.openFile(path)) {
+                scheduleNewUserGuide();
+                return;
+            }
+            showStartupDialog();
+        });
+    };
+    showStartupDialog = [&]() {
         while (true) {
             StartupDialog startupDialog(MainWindow::recentFiles());
-            if (startupDialog.exec() != QDialog::Accepted) return false;
+            if (startupDialog.exec() != QDialog::Accepted) {
+                // 启动阶段事件循环还没跑起来，quit() 不会生效，这里用标志让 main 直接退出；
+                // 打开失败后再次弹出启动界面时事件循环已在运行，用 quit() 结束程序。
+                if (window.isVisible()) QCoreApplication::quit();
+                else launchCancelled = true;
+                return;
+            }
 
             if (startupDialog.choice() == StartupDialog::Choice::OpenRecent ||
                 startupDialog.choice() == StartupDialog::Choice::OpenOther) {
-                if (!window.openFile(startupDialog.selectedFilePath())) continue;
+                openAfterWindowShown(startupDialog.selectedFilePath());
+                return;
             }
-            return true;
+            window.show();
+            scheduleNewUserGuide();
+            return;
         }
     };
-    // 如果有拖入的文件，直接同步打开（窗口已初始化完成）
     if (!openFilePath.isEmpty()) {
-        if (!window.openFile(openFilePath)) {
-            if (!showStartupDialog()) return 0;
-        }
+        openAfterWindowShown(openFilePath);
     } else {
         // 启动阶段主窗口尚未显示；让启动对话框作为独立顶层窗口显示，确保任务栏有应用图标。
-        if (!showStartupDialog()) return 0;
+        showStartupDialog();
     }
-    window.show();
-    if (!QSettings().value(QStringLiteral("newUserGuideCompleted"), false).toBool()) {
-        QTimer::singleShot(0, &window, &MainWindow::startNewUserGuide);
-    }
+    if (launchCancelled) return 0;
     return app.exec();
 }
