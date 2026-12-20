@@ -215,6 +215,8 @@ public:
     static bool isLive(const MindMapNode* node);
 
     // ===== 剪贴板 =====
+    // 节点剪贴板统一走系统剪贴板的自定义 MIME 格式（见 MindMapView.cpp），
+    // 这两个静态成员仅为兼容旧接口保留，不再参与宿主节点复制/粘贴。
     static QJsonObject s_clipboardData;
     static bool s_hasClipboard;
 

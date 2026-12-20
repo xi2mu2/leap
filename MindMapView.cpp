@@ -47,7 +47,16 @@
 #include <limits>
 #include <cmath>
 
-static QJsonArray s_multiClipboardData;
+static const QString kLeapNodesMimeType = QStringLiteral("application/x-leap-nodes+json");
+
+// 节点剪贴板以系统剪贴板为唯一事实来源：复制节点时覆盖系统剪贴板，粘贴时先看
+// 这里是否是可解析的节点数组，没有节点数据才回退到图片/文本粘贴。
+static QJsonArray readNodeClipboard() {
+    const QMimeData* mime = QApplication::clipboard()->mimeData();
+    if (!mime || !mime->hasFormat(kLeapNodesMimeType)) return QJsonArray();
+    const QJsonDocument doc = QJsonDocument::fromJson(mime->data(kLeapNodesMimeType));
+    return doc.isArray() ? doc.array() : QJsonArray();
+}
 
 namespace {
 
@@ -1234,41 +1243,34 @@ void MindMapView::copySelectedNodesToClipboard() {
     QVector<MindMapNode*> nodes = selectedRootNodes();
     if (nodes.isEmpty()) return;
 
-    s_multiClipboardData = QJsonArray();
+    QJsonArray payload;
     int index = 1;
     for (MindMapNode* node : nodes) {
         if (!node || node->isEditing()) continue;
-        s_multiClipboardData.append(MindMapIO::serialize(node, QStringLiteral("clipboard_%1").arg(index++)));
+        payload.append(MindMapIO::serialize(node, QStringLiteral("clipboard_%1").arg(index++)));
     }
+    if (payload.isEmpty()) return;
 
-    if (!s_multiClipboardData.isEmpty()) {
-        MindMapNode::s_clipboardData = QJsonObject();
-        MindMapNode::s_hasClipboard = false;
-    }
+    // 节点剪贴板以系统剪贴板为唯一事实来源。先前只存在进程内静态变量里，
+    // 系统剪贴板有图片时会被图片分支抢先；写入自定义 MIME 后，粘贴优先识别它。
+    auto* mime = new QMimeData();
+    mime->setData(kLeapNodesMimeType, QJsonDocument(payload).toJson(QJsonDocument::Compact));
+    QApplication::clipboard()->setMimeData(mime);
 }
 
 bool MindMapView::copySelectionForClipboard() {
     if (!scene() || MindMapNode::findEditingNode(scene())) return false;
+    if (selectedNodeCount() <= 0) return false;
 
-    // 多选与单选的剪贴板格式沿用各自原来的行为；节点右键菜单和 Ctrl+C 共用这里。
-    if (selectedNodeCount() > 1) {
-        copySelectedNodesToClipboard();
-        return true;
-    }
-    for (auto* item : scene()->items()) {
-        if (auto* node = dynamic_cast<MindMapNode*>(item)) {
-            if (node->isNodeSelected() && !node->isEditing()) {
-                MindMapNode::s_clipboardData = MindMapIO::serialize(node, QStringLiteral("clipboard"));
-                MindMapNode::s_hasClipboard = true;
-                return true;
-            }
-        }
-    }
-    return false;
+    // 单选与多选统一写入系统剪贴板的同一个自定义格式；节点右键菜单和 Ctrl+C 共用。
+    copySelectedNodesToClipboard();
+    const QMimeData* mime = QApplication::clipboard()->mimeData();
+    return mime && mime->hasFormat(kLeapNodesMimeType);
 }
 
 bool MindMapView::cutSelectionForClipboard() {
     if (!scene() || MindMapNode::findEditingNode(scene())) return false;
+    if (selectedNodeCount() <= 0) return false;
 
     if (selectedNodeCount() > 1) {
         copySelectedNodesToClipboard();
@@ -1278,8 +1280,7 @@ bool MindMapView::cutSelectionForClipboard() {
     for (auto* item : scene()->items()) {
         if (auto* node = dynamic_cast<MindMapNode*>(item)) {
             if (!node->isNodeSelected() || node->isEditing()) continue;
-            MindMapNode::s_clipboardData = MindMapIO::serialize(node, QStringLiteral("clipboard"));
-            MindMapNode::s_hasClipboard = true;
+            copySelectedNodesToClipboard();
             if (!node->parentNode()) return false;
             if (MindMapNode::s_undoStack) {
                 MindMapNode::s_undoStack->push(new RemoveNodeCommand(node, scene()));
@@ -1293,14 +1294,16 @@ bool MindMapView::cutSelectionForClipboard() {
 }
 
 void MindMapView::pasteMultiClipboardTo(MindMapNode* targetNode) {
-    if (!targetNode || s_multiClipboardData.isEmpty() || !scene()) return;
+    const QJsonArray payload = readNodeClipboard();
+    if (!targetNode || payload.isEmpty() || !scene()) return;
 
-    if (MindMapNode::s_undoStack) {
+    const bool multi = payload.size() > 1;
+    if (multi && MindMapNode::s_undoStack) {
         MindMapNode::s_undoStack->beginMacro(QStringLiteral("粘贴多个节点"));
     }
 
     QVector<MindMapNode*> pastedNodes;
-    for (const QJsonValue& value : s_multiClipboardData) {
+    for (const QJsonValue& value : payload) {
         if (!value.isObject()) continue;
         MindMapNode* cloned = MindMapIO::deserialize(value.toObject(), nullptr);
         if (!cloned) continue;
@@ -1316,15 +1319,15 @@ void MindMapView::pasteMultiClipboardTo(MindMapNode* targetNode) {
         }
     }
 
-    if (MindMapNode::s_undoStack) {
+    if (multi && MindMapNode::s_undoStack) {
         MindMapNode::s_undoStack->endMacro();
-    } else {
+    } else if (!MindMapNode::s_undoStack) {
         MindMapNode* root = targetNode->getRoot();
         relayout(root);
         scene()->update();
     }
 
-    if (!pastedNodes.isEmpty()) {
+    if (multi && !pastedNodes.isEmpty()) {
         clearNodeSelection();
         for (MindMapNode* node : pastedNodes) {
             node->setNodeSelected(true);
@@ -3051,15 +3054,18 @@ void MindMapView::keyPressEvent(QKeyEvent* event) {
             break;
         }
         case Qt::Key_V: {
-            if (selectedNodeCount() > 1 && !MindMapNode::findEditingNode(scene())) {
+            // 节点剪贴板优先于图片：只有系统剪贴板里没有可解析的节点数据时，才按图片粘贴。
+            // 编辑节点中仍让文本编辑框处理粘贴（图片粘贴也只在节点未编辑时进入）。
+            const QJsonArray nodeClipboard = readNodeClipboard();
+            if (!nodeClipboard.isEmpty() && !MindMapNode::findEditingNode(scene())) {
                 MindMapNode* targetNode = firstSelectedNode();
-                if (targetNode && !s_multiClipboardData.isEmpty()) {
+                if (targetNode) {
                     pasteMultiClipboardTo(targetNode);
+                    event->accept();
+                    return;
                 }
-                event->accept();
-                return;
             }
-            // 优先检测剪贴板图片：粘贴到当前选中/编辑节点
+            // 非节点剪贴板：检测剪贴板图片，粘贴到当前选中/编辑节点
             const QMimeData* mimeData = QApplication::clipboard()->mimeData();
             if (mimeData && mimeData->hasImage()) {
                 QImage image = qvariant_cast<QImage>(mimeData->imageData());
@@ -3107,44 +3113,15 @@ void MindMapView::keyPressEvent(QKeyEvent* event) {
                 }
             }
 
-            // 剪贴板非图片：粘贴子树
+            // 剪贴板非图片：粘贴子树（单节点时只选中一个目标，不再要求多选）
             auto* editingNode = MindMapNode::findEditingNode(scene());
             if (editingNode) break;
-            if (!s_multiClipboardData.isEmpty()) {
+            if (!nodeClipboard.isEmpty()) {
                 MindMapNode* targetNode = firstSelectedNode();
                 if (targetNode) {
                     pasteMultiClipboardTo(targetNode);
                     event->accept();
                     return;
-                }
-            }
-            if (!MindMapNode::s_hasClipboard || MindMapNode::s_clipboardData.isEmpty()) break;
-            for (auto* item : scene()->items()) {
-                if (auto* node = dynamic_cast<MindMapNode*>(item)) {
-                    if (node->isNodeSelected() && !node->isEditing()) {
-                        MindMapNode* cloned = MindMapIO::deserialize(MindMapNode::s_clipboardData, nullptr);
-                        if (!cloned) break;
-                        if (MindMapNode::s_undoStack && scene()) {
-                            MindMapNode::s_undoStack->push(new PasteSubtreeCommand(node, cloned, scene()));
-                        } else {
-                            node->addChild(cloned);
-                            if (scene() && !cloned->scene()) scene()->addItem(cloned);
-                            for (auto* child : cloned->childNodes()) {
-                                if (scene() && !child->scene()) scene()->addItem(child);
-                            }
-                            MindMapNode* root = node->getRoot();
-                            relayout(root);
-                            if (scene()) scene()->update();
-                            if (!scene()->views().isEmpty()) {
-                                if (auto* view = dynamic_cast<MindMapView*>(scene()->views().first())) {
-                                    view->ensureSceneRectContains();
-                                    view->ensureNodeVisible(cloned);
-                                }
-                            }
-                        }
-                        event->accept();
-                        return;
-                    }
                 }
             }
             break;

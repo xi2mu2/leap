@@ -401,6 +401,17 @@ if(BUILD_TESTING)
     add_test(NAME mindmap_canvas_bar_test COMMAND mindmap_canvas_bar_test)
     set_tests_properties(mindmap_canvas_bar_test PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
+    # 节点剪贴板：系统剪贴板自定义 MIME 优先于图片，单选/多选复制剪切与图片回退。
+    add_executable(mindmap_clipboard_test
+        tests/MindMapClipboardTest.cpp ${LEAP_CACHE_TEST_SOURCES})
+    target_include_directories(mindmap_clipboard_test PRIVATE "${CMAKE_SOURCE_DIR}" "${CMAKE_SOURCE_DIR}/libs" "${LEAP_GENERATED_DIR}")
+    target_link_libraries(mindmap_clipboard_test PRIVATE ${LEAP_MAIN_TEST_LINK_LIBS})
+    if(WIN32)
+        target_link_libraries(mindmap_clipboard_test PRIVATE dwmapi bcrypt)
+    endif()
+    add_test(NAME mindmap_clipboard_test COMMAND mindmap_clipboard_test)
+    set_tests_properties(mindmap_clipboard_test PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
     # ReplaceDocumentCommand 往返：插件批量改写文档（LeapDocumentWriter）的底座。
     add_executable(mindmap_document_replace_test
         tests/MindMapDocumentReplaceTest.cpp ${LEAP_CACHE_TEST_SOURCES})
