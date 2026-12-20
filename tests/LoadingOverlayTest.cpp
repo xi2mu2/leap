@@ -7,6 +7,7 @@
 #include <QElapsedTimer>
 #include <QFrame>
 #include <QLabel>
+#include <QGraphicsOpacityEffect>
 #include <QPushButton>
 #include <QThread>
 
@@ -119,12 +120,81 @@ static int overlayNarrowHost() {
     return 0;
 }
 
+// 回归：浮层整体用了不透明度特效，卡片又有阴影特效。父级 opacity 恰好为 1.0 时
+// Qt 的嵌套特效会让卡片完全不被绘制（只剩遮罩），淡入动画结束后必须仍能看到卡片。
+static int overlayRendersCardAfterFadeIn() {
+    QWidget host;
+    host.resize(900, 560);
+    host.setStyleSheet(QStringLiteral("background: #808080;"));
+    auto* overlay = new LoadingOverlay(&host);
+    host.show();
+    QApplication::processEvents();
+
+    overlay->begin(QStringLiteral("正在打开思维导图"), QStringLiteral("正在读取文件…"));
+    overlay->setState(QStringLiteral("正在打开思维导图"),
+                      QStringLiteral("正在创建节点 2 / 4"), true, 2, 4);
+    // 等过延迟显示与淡入动画，停在动画终点状态。
+    waitMs(500);
+    CHECK(overlay->isVisible());
+    CHECK(overlay->isActive());
+
+    QFrame* card = overlay->findChild<QFrame*>(QStringLiteral("loadingCard"));
+    CHECK(card != nullptr);
+    const QImage image = overlay->grab().toImage();
+    CHECK(!image.isNull());
+    const QRect cardRect = card->geometry();
+    // 卡片内应有进度条的蓝色填充（#2563eb：蓝通道远高于红通道）。
+    bool hasBlueFill = false;
+    for (int y = cardRect.top(); y <= cardRect.bottom() && !hasBlueFill; ++y) {
+        for (int x = cardRect.left(); x <= cardRect.right(); ++x) {
+            if (!image.rect().contains(x, y)) continue;
+            const QColor pixel = image.pixelColor(x, y);
+            if (pixel.blue() - pixel.red() > 80) {
+                hasBlueFill = true;
+                break;
+            }
+        }
+    }
+    CHECK(hasBlueFill);
+
+    overlay->finish();
+    waitMs(240);
+    CHECK(!overlay->isVisible());
+
+    // 显式 showNow() 也必须落在同一个终点状态，不能回到 1.0。
+    overlay->begin(QStringLiteral("正在载入画布"), QStringLiteral("正在计算布局…"));
+    overlay->showNow();
+    waitMs(60);
+    QApplication::processEvents();
+    const QImage image2 = overlay->grab().toImage();
+    CHECK(!image2.isNull());
+    if (auto* effect = qobject_cast<QGraphicsOpacityEffect*>(overlay->graphicsEffect())) {
+        CHECK(effect->opacity() < 1.0);
+    }
+    bool hasBlueFill2 = false;
+    for (int y = cardRect.top(); y <= cardRect.bottom() && !hasBlueFill2; ++y) {
+        for (int x = cardRect.left(); x <= cardRect.right(); ++x) {
+            if (!image2.rect().contains(x, y)) continue;
+            const QColor pixel = image2.pixelColor(x, y);
+            if (pixel.blue() - pixel.red() > 80) {
+                hasBlueFill2 = true;
+                break;
+            }
+        }
+    }
+    CHECK(hasBlueFill2);
+    overlay->finish();
+    waitMs(240);
+    return 0;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
     QApplication app(argc, argv);
     CHECK(overlayBasics() == 0);
     CHECK(overlayNarrowHost() == 0);
+    CHECK(overlayRendersCardAfterFadeIn() == 0);
     qDebug() << "LoadingOverlayTest passed";
     return 0;
 }

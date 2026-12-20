@@ -25,6 +25,10 @@ constexpr int kCardHeight = 92;
 constexpr int kCardTop = 31;
 constexpr int kShowDelayMs = 180;
 constexpr int kFadeDurationMs = 140;
+// 淡入终点不能用精确的 1.0：本浮层整体用 QGraphicsOpacityEffect，卡片自身又用
+// QGraphicsDropShadowEffect，嵌套特效在父级 opacity 恰好为 1.0 时 Qt 不会再绘制
+// 卡片，只有 <1.0（或去掉其中一个特效）才正常。0.999 视觉上无差别。
+constexpr qreal kFadeInEndOpacity = 0.999;
 
 } // namespace
 
@@ -196,7 +200,7 @@ LoadingOverlay::LoadingOverlay(QWidget* parent)
         m_fadeAnimation->stop();
         m_fadeAnimation->setDuration(kFadeDurationMs);
         m_fadeAnimation->setStartValue(0.0);
-        m_fadeAnimation->setEndValue(1.0);
+        m_fadeAnimation->setEndValue(kFadeInEndOpacity);
         m_fadeAnimation->start();
     });
 
@@ -247,7 +251,7 @@ void LoadingOverlay::begin(const QString& title, const QString& detail) {
     if (isVisible()) {
         m_fadeAnimation->stop();
         m_showDelayTimer->stop();
-        m_opacity->setOpacity(1.0);
+        m_opacity->setOpacity(kFadeInEndOpacity);
         layoutCard();
         raise();
     } else if (!m_showDelayTimer->isActive()) {
@@ -294,7 +298,7 @@ void LoadingOverlay::showNow() {
     if (!m_active) return;
     m_showDelayTimer->stop();
     m_fadeAnimation->stop();
-    m_opacity->setOpacity(1.0);
+    m_opacity->setOpacity(kFadeInEndOpacity);
     layoutCard();
     if (!isVisible()) show();
     raise();
