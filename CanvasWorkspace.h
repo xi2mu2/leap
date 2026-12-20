@@ -1,9 +1,11 @@
 #pragma once
 
+#include "MindMapStyle.h"
+#include "MindMapIO.h"
+
+#include <QJsonObject>
 #include <QVector>
 #include <QWidget>
-
-#include "MindMapStyle.h"
 
 class MindMapDocument;
 class MindMapView;
@@ -23,16 +25,32 @@ public:
 
     // 释放旧的运行时，记录文档指针，然后只加载并显示 doc->currentCanvasId()。
     // doc 为空或当前 id 不存在时不创建任何运行时。除当前画布外的画布保持未加载。
+    // 若 preloadCanvas() 已为这份文档的当前画布备好运行时，会直接接管而不重建。
     void setDocument(MindMapDocument* doc);
 
     // 激活画布：未知 id 返回 false 并停留在当前画布；未加载的画布在此时从文档 JSON
     // 反序列化、布局并创建视图与撤销栈。成功时更新 doc 当前画布、显示对应视图并发出
     // currentCanvasChanged（对当前画布重复激活是 no-op，不重建视图也不重复发信号）。
     bool activateCanvas(const QString& id);
+    // 与 activateCanvas 相同，但把节点创建与布局进度交给 progress。失败时当前画布
+    // 及其运行时保持不变（未加载画布不会留下半成品）。
+    bool activateCanvasWithProgress(const QString& id,
+                                    const MindMapIO::LoadProgressCallback& progress = {});
+    bool isCanvasLoaded(const QString& id) const;
+
+    // 为即将替换进工作区的文档预建一张画布的运行时（不改变当前文档、当前画布，不发
+    // 信号）。成功后 setDocument() 会在 id 与 root 都匹配时接管它；不匹配时丢弃。
+    // 失败时不留下任何运行时。
+    bool preloadCanvas(const MindMapDocument& document, const QString& canvasId,
+                       const MindMapIO::LoadProgressCallback& progress = {});
+    // 丢弃尚未接管的预载运行时（打开失败时调用）。
+    void discardPreloadedCanvas();
 
     // 销毁指定画布的运行时；若它是当前画布，先切到文档的当前画布（应由调用者在
     // removeCanvas 之后调用，使文档当前 id 已经指向相邻画布）。未知 id 为 no-op。
-    void releaseCanvas(const QString& id);
+    // progress 用于相邻画布首次加载时的进度反馈。
+    void releaseCanvas(const QString& id,
+                       const MindMapIO::LoadProgressCallback& progress = {});
 
     // 释放所有运行时，不依赖文档当前 id。供打开/新建文档替换时使用。
     void releaseAll();
@@ -82,9 +100,16 @@ private:
     Runtime* runtime(const QString& id) const;
     Runtime* currentRuntime() const;
 
-    // 从文档 JSON 构建新运行时并加入 m_runtimes；不改变当前画布、不发信号。
-    // 反序列化/布局失败时清理临时对象并返回 nullptr（不修改文档状态）。
-    Runtime* createRuntime(const QString& id);
+    // 从文档 JSON 构建新运行时（场景、撤销栈、视图），并完成反序列化与布局；
+    // 不加入 m_runtimes、不改变当前画布、不发信号。失败时清理临时对象并返回 nullptr。
+    Runtime* buildRuntime(const QString& id, const QJsonObject& rootJson,
+                          const MindMapIO::LoadProgressCallback& progress);
+    // 运行时就绪后把它登记为可用画布并开始转发其撤销栈的 clean 状态。
+    void registerRuntime(Runtime* rt);
+    // 把已就绪的运行时设为当前画布并发出对应信号（不负责创建）。
+    void installCurrentRuntime(Runtime* rt, bool created);
+    // 释放所有当前文档的运行时，保留等待新文档接管的预载运行时。
+    void releaseCurrentRuntimes();
     // 结束指定运行时可能的节点编辑与视图瞬态交互，不改撤销栈 clean 状态。
     void finishRuntimeInteractions(Runtime* rt);
     // 删除运行时对象：先断开栈信号、清空栈，再删除视图、场景与栈。
@@ -93,5 +118,9 @@ private:
     MindMapDocument* m_document = nullptr;
     QStackedWidget* m_stack = nullptr;
     QVector<Runtime*> m_runtimes;
+    // 为即将替换的文档预建的画布运行时；不参与当前画布查找与信号，等待接管或丢弃。
+    Runtime* m_preloaded = nullptr;
+    QString m_preloadedId;
+    QJsonObject m_preloadedRoot;
     QString m_currentId;
 };

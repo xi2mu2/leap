@@ -3,6 +3,7 @@
 #include <QJsonObject>
 #include <QString>
 #include <QVector>
+#include <functional>
 
 // 一张画布的持久化数据：稳定 id、显示名与单根导图 JSON。
 struct CanvasData {
@@ -17,8 +18,18 @@ class MindMapDocument {
 public:
     // 一张带现有默认节点树的画布，名“未命名”。
     static MindMapDocument createNew();
+    // 打开文件期间的分阶段进度。Parser 阶段覆盖 JSON 解析（可能在读完整个
+    // 文件之后持续较久），由调用方决定是否更新界面或请求取消。
+    struct LoadProgress {
+        enum class Stage { Reading, Parsing };
+        Stage stage = Stage::Reading;
+    };
+    using LoadProgressCallback = std::function<bool(const LoadProgress&)>;
     // 读入旧单根或新多画布文件。失败时不修改 out，error 写入非空原因。
-    static bool loadFromFile(const QString& path, MindMapDocument* out, QString* error);
+    // progress 在读取/解析前后回调；返回 false 表示用户取消，此时返回 false
+    // 且 out 保持不变（error 为空）。
+    static bool loadFromFile(const QString& path, MindMapDocument* out, QString* error,
+                             const LoadProgressCallback& progress = {});
 
     // 总是写新多画布格式；不修改内存状态（const）。
     bool saveToFile(const QString& path, QString* error) const;

@@ -845,6 +845,129 @@ static int applyStylesAcrossCanvases() {
     return 0;
 }
 
+static int progressAndPreload() {
+    MindMapDocument document;
+    QString a, b, c;
+    populateDocument(document, &a, &b, &c);
+
+    // 进度回调：未加载画布首次切换依次报 BuildingNodes、Finalizing 与 Layout；
+    // 返回值和同步 activateCanvas() 一致，成功后当前画布切换。
+    CanvasWorkspace workspace;
+    showAndLoad(workspace, document);
+    CHECK(workspace.currentScene() != nullptr);
+    QVector<MindMapIO::LoadProgress::Stage> stages;
+    int buildingCurrent = 0;
+    int buildingTotal = 0;
+    const bool activated = workspace.activateCanvasWithProgress(
+        b, [&](const MindMapIO::LoadProgress& progress) {
+            stages.append(progress.stage);
+            if (progress.stage == MindMapIO::LoadProgress::Stage::BuildingNodes) {
+                buildingCurrent = progress.current;
+                buildingTotal = progress.total;
+            }
+            return true;
+        });
+    CHECK(activated);
+    CHECK(workspace.currentScene() != nullptr);
+    CHECK(document.currentCanvasId() == b);
+    CHECK(workspace.loadedCanvasCount() == 2);
+    CHECK(stages.size() >= 3);
+    CHECK(stages.first() == MindMapIO::LoadProgress::Stage::BuildingNodes);
+    CHECK(stages.contains(MindMapIO::LoadProgress::Stage::Finalizing));
+    CHECK(stages.last() == MindMapIO::LoadProgress::Stage::Layout);
+    CHECK(buildingTotal >= 1);
+    CHECK(buildingCurrent == 1);
+
+    // 重复激活当前画布不重建、也不报进度。
+    int repeatReports = 0;
+    CHECK(workspace.activateCanvasWithProgress(
+        b, [&](const MindMapIO::LoadProgress&) { ++repeatReports; return true; }));
+    CHECK(repeatReports == 0);
+
+    // 取消（回调返回 false）时：当前画布不变、未加载画布不留半成品。
+    const int loadedBefore = workspace.loadedCanvasCount();
+    QGraphicsScene* sceneBefore = workspace.currentScene();
+    CHECK(!workspace.activateCanvasWithProgress(
+        c, [&](const MindMapIO::LoadProgress&) { return false; }));
+    CHECK(workspace.currentScene() == sceneBefore);
+    CHECK(document.currentCanvasId() == b);
+    CHECK(workspace.loadedCanvasCount() == loadedBefore);
+    CHECK(!workspace.isCanvasLoaded(c));
+
+    // 布局阶段取消同样清理干净。
+    CHECK(!workspace.activateCanvasWithProgress(
+        c, [&](const MindMapIO::LoadProgress& progress) {
+            return progress.stage != MindMapIO::LoadProgress::Stage::Layout;
+        }));
+    CHECK(workspace.currentScene() == sceneBefore);
+    CHECK(document.currentCanvasId() == b);
+    CHECK(workspace.loadedCanvasCount() == loadedBefore);
+    CHECK(!workspace.isCanvasLoaded(c));
+
+    // 预载：不改变当前文档/当前画布，不发视图或画布信号；setDocument 接管后
+    // 当前画布就绪且只发出一次 viewCreated/currentCanvasChanged。
+    MindMapDocument incoming = MindMapDocument::createNew();
+    const QString incomingId = incoming.currentCanvasId();
+    QJsonObject incomingRoot = textRoot(QStringLiteral("Incoming"));
+    incomingRoot["preloadMarker"] = QStringLiteral("keep");
+    CHECK(incoming.setCanvasRoot(incomingId, incomingRoot));
+
+    CanvasWorkspace fresh;
+    int viewCreatedCount = 0;
+    int currentChangedCount = 0;
+    QString lastCurrent;
+    QObject::connect(&fresh, &CanvasWorkspace::viewCreated,
+                     [&](MindMapView*) { ++viewCreatedCount; });
+    QObject::connect(&fresh, &CanvasWorkspace::currentCanvasChanged,
+                     [&](const QString& id) { ++currentChangedCount; lastCurrent = id; });
+
+    MindMapDocument other = MindMapDocument::createNew();
+    const QString otherId = other.currentCanvasId();
+    CHECK(fresh.preloadCanvas(other, otherId));
+    CHECK(fresh.currentScene() == nullptr);
+    CHECK(viewCreatedCount == 0 && currentChangedCount == 0);
+
+    // 预载与随后 setDocument 的文档/画布不一致时丢弃预载，按新文档重建。
+    fresh.setDocument(&incoming);
+    CHECK(fresh.currentScene() != nullptr);
+    CHECK(lastCurrent == incomingId);
+    CHECK(viewCreatedCount == 1);
+    CHECK(fresh.loadedCanvasCount() == 1);
+    CHECK(rootOf(fresh.currentScene())->nodeText() == QStringLiteral("Incoming"));
+    CHECK(currentChangedCount == 1);
+
+    // 正确的预载在 setDocument 时被接管：接管也会发一次 viewCreated/currentCanvasChanged。
+    CanvasWorkspace takeover;
+    int takeoverViews = 0;
+    int takeoverCurrent = 0;
+    QObject::connect(&takeover, &CanvasWorkspace::viewCreated,
+                     [&](MindMapView*) { ++takeoverViews; });
+    QObject::connect(&takeover, &CanvasWorkspace::currentCanvasChanged,
+                     [&](const QString&) { ++takeoverCurrent; });
+    MindMapDocument target = MindMapDocument::createNew();
+    const QString targetId = target.currentCanvasId();
+    CHECK(target.setCanvasRoot(targetId, textRoot(QStringLiteral("Preloaded"))));
+    CHECK(takeover.preloadCanvas(target, targetId));
+    // 预载已构建好节点，但还没成为当前画布。
+    CHECK(takeover.currentScene() == nullptr);
+    CHECK(takeover.loadedCanvasCount() == 0);
+    takeover.setDocument(&target);
+    CHECK(takeover.loadedCanvasCount() == 1);
+    CHECK(takeover.currentScene() != nullptr);
+    CHECK(rootOf(takeover.currentScene())->nodeText() == QStringLiteral("Preloaded"));
+    CHECK(takeoverViews == 1);
+    CHECK(takeoverCurrent == 1);
+
+    // 未知画布预载失败；丢弃预载不影响当前文档与当前画布。
+    CHECK(!takeover.preloadCanvas(target, QStringLiteral("missing-id")));
+    takeover.discardPreloadedCanvas();
+    CHECK(takeover.loadedCanvasCount() == 1);
+    CHECK(takeover.currentScene() != nullptr);
+    CHECK(takeover.activateCanvas(targetId));
+    CHECK(takeover.loadedCanvasCount() == 1);
+    return 0;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -859,6 +982,7 @@ int main(int argc, char** argv) {
     CHECK(releaseAllIsSafeWhenReplacingDocument() == 0);
     CHECK(releaseSharedSceneTreeDoesNotDoubleFree() == 0);
     CHECK(applyStylesAcrossCanvases() == 0);
+    CHECK(progressAndPreload() == 0);
     qDebug() << "MindMapCanvasWorkspaceTest passed";
     return 0;
 }

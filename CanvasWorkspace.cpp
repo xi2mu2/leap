@@ -125,22 +125,77 @@ CanvasWorkspace::Runtime* CanvasWorkspace::currentRuntime() const {
     return rt;
 }
 
+bool CanvasWorkspace::isCanvasLoaded(const QString& id) const {
+    return runtime(id) != nullptr;
+}
+
 void CanvasWorkspace::setDocument(MindMapDocument* doc) {
-    releaseAll();
+    releaseCurrentRuntimes();
     m_document = doc;
     if (!m_document) return;
+
     const QString id = m_document->currentCanvasId();
-    if (id.isEmpty() || !m_document->canvas(id)) return;
+    const CanvasData* canvas = id.isEmpty() ? nullptr : m_document->canvas(id);
+    if (!canvas) {
+        discardPreloadedCanvas();
+        return;
+    }
+
+    // 打开文件时已经在后台建好的当前画布运行时：id 与 root 都一致才接管，
+    // 避免把旧内容当成新文档显示。
+    if (m_preloaded && m_preloadedId == id && m_preloadedRoot == canvas->root) {
+        Runtime* rt = m_preloaded;
+        m_preloaded = nullptr;
+        m_preloadedId.clear();
+        m_preloadedRoot = QJsonObject();
+        registerRuntime(rt);
+        installCurrentRuntime(rt, true);
+        return;
+    }
+    discardPreloadedCanvas();
     activateCanvas(id);
 }
 
-CanvasWorkspace::Runtime* CanvasWorkspace::createRuntime(const QString& id) {
-    if (!m_document) return nullptr;
-    const CanvasData* canvas = m_document->canvas(id);
-    if (!canvas || !MindMapIO::isValidRootJson(canvas->root)) return nullptr;
-    // 先复制 root JSON：deserialize 每 32 个节点会 processEvents，期间文档可能被
-    // 外部修改/移除该画布，不能继续持有 CanvasData 的指针或引用。
-    const QJsonObject rootJson = canvas->root;
+void CanvasWorkspace::registerRuntime(Runtime* rt) {
+    if (!rt || m_runtimes.contains(rt)) return;
+    m_runtimes.append(rt);
+    if (m_stack && rt->view && m_stack->indexOf(rt->view) < 0) {
+        m_stack->addWidget(rt->view);
+        // 与旧 createRuntime 顺序一致：视图进入 stack 后再居中到根节点。
+        if (MindMapNode* root = rootNodeOf(rt->scene)) rt->view->centerOn(root);
+    }
+
+    // cleanChanged 只在真实状态变化时由 QUndoStack 发出。构建时没有连接信号，
+    // 接管后再连接，加载过程不会触发 canvasModifiedChanged。
+    if (rt->stack) {
+        const QString id = rt->id;
+        connect(rt->stack, &QUndoStack::cleanChanged, this, [this, id](bool clean) {
+            emit canvasModifiedChanged(id, !clean);
+        });
+    }
+}
+
+void CanvasWorkspace::installCurrentRuntime(Runtime* rt, bool created) {
+    if (!rt) return;
+    const bool alreadyCurrent = (m_currentId == rt->id && currentRuntime() == rt);
+    if (!alreadyCurrent) {
+        if (Runtime* previous = currentRuntime()) finishRuntimeInteractions(previous);
+        m_currentId = rt->id;
+        if (rt->view) m_stack->setCurrentWidget(rt->view);
+        if (m_document) m_document->setCurrentCanvasId(rt->id);
+    }
+    MindMapNode::setUndoStack(rt->stack);
+
+    // 视图已创建并成为当前画布后再发信号，接收方在槽里查询 currentView()
+    // / currentScene() / currentUndoStack() 都能拿到正确对象。
+    if (created) emit viewCreated(rt->view);
+    emit currentCanvasChanged(rt->id);
+}
+
+CanvasWorkspace::Runtime* CanvasWorkspace::buildRuntime(
+        const QString& id, const QJsonObject& rootJson,
+        const MindMapIO::LoadProgressCallback& progress) {
+    if (!MindMapIO::isValidRootJson(rootJson)) return nullptr;
 
     // 全部对象以 stack widget 为父对象，由本类显式删除；创建过程中任何一步失败
     // 都按「清栈 → 删视图 → 拆节点树 → 删场景 → 删栈」清理，不把半成品加入 m_runtimes。
@@ -161,20 +216,31 @@ CanvasWorkspace::Runtime* CanvasWorkspace::createRuntime(const QString& id) {
     MindMapNode* root = nullptr;
     {
         ScopedNodeUndoStack binding(stack);
-        root = MindMapIO::deserialize(rootJson, scene);
+        root = MindMapIO::deserialize(rootJson, scene, progress);
         if (!root) {
             cleanup();
             return nullptr;
         }
+
+        auto reportLayout = [&progress]() {
+            if (!progress) return true;
+            MindMapIO::LoadProgress layout;
+            layout.stage = MindMapIO::LoadProgress::Stage::Layout;
+            layout.detail = QStringLiteral("正在计算布局");
+            return progress(layout);
+        };
+
         // 与 MainWindow 的加载路径一致：先规范布局，再在最终位置上重算概要与连线。
+        // 阶段之间各报一次进度，大画布也能及时重绘浮层。
+        if (!reportLayout()) { cleanup(); return nullptr; }
         root->layoutTree(0, 0);
+        if (!reportLayout()) { cleanup(); return nullptr; }
         root->adjustLayout();
+        if (!reportLayout()) { cleanup(); return nullptr; }
         root->updateAllSummaryGeometry();
+        if (!reportLayout()) { cleanup(); return nullptr; }
         root->updateAllEdges();
         applyLoadedSceneRect(scene);
-
-        m_stack->addWidget(view);
-        view->centerOn(root);
     }
 
     // 反序列化/布局期间不应产生用户历史；新画布从空撤销栈开始。
@@ -185,14 +251,33 @@ CanvasWorkspace::Runtime* CanvasWorkspace::createRuntime(const QString& id) {
     rt->scene = scene;
     rt->view = view;
     rt->stack = stack;
-    m_runtimes.append(rt);
-
-    // cleanChanged 只在真实状态变化时由 QUndoStack 发出。等载入结束并 setClean()
-    // 之后再连接，避免载入过程触发 canvasModifiedChanged。
-    connect(stack, &QUndoStack::cleanChanged, this, [this, id](bool clean) {
-        emit canvasModifiedChanged(id, !clean);
-    });
     return rt;
+}
+
+bool CanvasWorkspace::preloadCanvas(const MindMapDocument& document, const QString& canvasId,
+                                    const MindMapIO::LoadProgressCallback& progress) {
+    discardPreloadedCanvas();
+    const CanvasData* canvas = document.canvas(canvasId);
+    if (!canvas || !MindMapIO::isValidRootJson(canvas->root)) return false;
+
+    // 先复制 root JSON：deserialize 每 32 个节点会 processEvents，期间调用方文档
+    // 可能被外部修改/移除该画布，不能继续持有 CanvasData 的指针或引用。
+    const QJsonObject rootJson = canvas->root;
+    Runtime* rt = buildRuntime(canvasId, rootJson, progress);
+    if (!rt) return false;
+    m_preloaded = rt;
+    m_preloadedId = canvasId;
+    m_preloadedRoot = rootJson;
+    return true;
+}
+
+void CanvasWorkspace::discardPreloadedCanvas() {
+    if (!m_preloaded) return;
+    Runtime* rt = m_preloaded;
+    m_preloaded = nullptr;
+    m_preloadedId.clear();
+    m_preloadedRoot = QJsonObject();
+    destroyRuntime(rt);
 }
 
 void CanvasWorkspace::finishRuntimeInteractions(Runtime* rt) {
@@ -204,9 +289,11 @@ void CanvasWorkspace::finishRuntimeInteractions(Runtime* rt) {
     rt->view->endInteractionForCanvasSwitch();
 }
 
-bool CanvasWorkspace::activateCanvas(const QString& id) {
+bool CanvasWorkspace::activateCanvasWithProgress(
+        const QString& id, const MindMapIO::LoadProgressCallback& progress) {
     if (!m_document) return false;
-    if (!m_document->canvas(id)) return false;
+    const CanvasData* canvas = m_document->canvas(id);
+    if (!canvas) return false;
 
     const bool alreadyCurrent = (m_currentId == id);
     Runtime* target = runtime(id);
@@ -218,26 +305,21 @@ bool CanvasWorkspace::activateCanvas(const QString& id) {
     const bool created = (target == nullptr);
     if (created) {
         // 先构建新画布；失败时原画布及其编辑态完全不受影响。
-        target = createRuntime(id);
+        // 复制 root JSON：构建期间文档可能被外部修改。
+        const QJsonObject rootJson = canvas->root;
+        target = buildRuntime(id, rootJson, progress);
         if (!target) return false;
+        registerRuntime(target);
     }
 
     // 新画布就绪后才收尾旧画布，再切当前。反序列化会 processEvents，
     // 但那过程不会显示新视图，旧画布的编辑/交互在这里统一结束。
-    if (!alreadyCurrent) {
-        if (Runtime* previous = currentRuntime()) finishRuntimeInteractions(previous);
-    }
-
-    m_currentId = id;
-    if (target->view) m_stack->setCurrentWidget(target->view);
-    m_document->setCurrentCanvasId(id);
-    MindMapNode::setUndoStack(target->stack);
-
-    // 视图已创建并成为当前画布后再发信号，接收方在槽里查询 currentView()
-    // / currentScene() / currentUndoStack() 都能拿到正确对象。
-    if (created) emit viewCreated(target->view);
-    emit currentCanvasChanged(id);
+    installCurrentRuntime(target, created);
     return true;
+}
+
+bool CanvasWorkspace::activateCanvas(const QString& id) {
+    return activateCanvasWithProgress(id, {});
 }
 
 void CanvasWorkspace::destroyRuntime(Runtime* rt) {
@@ -268,7 +350,8 @@ void CanvasWorkspace::destroyRuntime(Runtime* rt) {
     }
 }
 
-void CanvasWorkspace::releaseCanvas(const QString& id) {
+void CanvasWorkspace::releaseCanvas(const QString& id,
+                                    const MindMapIO::LoadProgressCallback& progress) {
     Runtime* rt = runtime(id);
     if (!rt) return;
 
@@ -296,7 +379,7 @@ void CanvasWorkspace::releaseCanvas(const QString& id) {
             }
         }
         if (!targetId.isEmpty()) {
-            activateCanvas(targetId);
+            activateCanvasWithProgress(targetId, progress);
         }
         if (m_currentId == id) {
             // 无可用目标（最后一张）或目标加载失败：当前置空，随后销毁。
@@ -309,7 +392,7 @@ void CanvasWorkspace::releaseCanvas(const QString& id) {
     destroyRuntime(rt);
 }
 
-void CanvasWorkspace::releaseAll() {
+void CanvasWorkspace::releaseCurrentRuntimes() {
     const QVector<Runtime*> runtimes = m_runtimes;
 
     // 如果静态撤销栈正指向本类管理的某个栈，先断开，防止收尾/清除过程中
@@ -333,6 +416,12 @@ void CanvasWorkspace::releaseAll() {
     }
     m_runtimes.clear();
     if (boundToRuntime) MindMapNode::setUndoStack(nullptr);
+}
+
+void CanvasWorkspace::releaseAll() {
+    releaseCurrentRuntimes();
+    // 完整释放（析构或显式清空）时，预载运行时也一并丢弃。
+    discardPreloadedCanvas();
 }
 
 bool CanvasWorkspace::syncLoadedCanvases() {

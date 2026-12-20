@@ -78,12 +78,17 @@ MindMapDocument MindMapDocument::createNew() {
     return document;
 }
 
-bool MindMapDocument::loadFromFile(const QString& path, MindMapDocument* out, QString* error) {
+bool MindMapDocument::loadFromFile(const QString& path, MindMapDocument* out, QString* error,
+                                   const LoadProgressCallback& progress) {
     if (error) error->clear();
     if (!out) {
         setError(error, QStringLiteral("没有可接收文档的目标。"));
         return false;
     }
+    auto report = [&](LoadProgress::Stage stage) {
+        return !progress || progress({stage});
+    };
+    if (!report(LoadProgress::Stage::Reading)) return false;
 
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
@@ -93,6 +98,7 @@ bool MindMapDocument::loadFromFile(const QString& path, MindMapDocument* out, QS
     }
     const QByteArray data = file.readAll();
     file.close();
+    if (!report(LoadProgress::Stage::Parsing)) return false;
 
     QJsonParseError parseError;
     const QJsonDocument jsonDocument = QJsonDocument::fromJson(data, &parseError);
@@ -189,6 +195,8 @@ bool MindMapDocument::loadFromFile(const QString& path, MindMapDocument* out, QS
     parsed.m_currentCanvasId = currentId;
     parsed.m_filePath = path;
     parsed.m_dirty = false;
+    // 解析已成功：取消发生在解析结束后就不再中断，交由调用方决定是否采用。
+    if (!report(LoadProgress::Stage::Parsing)) return false;
     *out = parsed;
     if (error) error->clear();
     return true;

@@ -13,7 +13,7 @@ class MindMapNode;
 class MindMapIO {
 public:
     struct LoadProgress {
-        enum class Stage { Parsing, BuildingNodes, Finalizing };
+        enum class Stage { Parsing, BuildingNodes, Finalizing, Layout };
         Stage stage = Stage::Parsing;
         int current = 0;
         int total = 0;

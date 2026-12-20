@@ -137,6 +137,8 @@ add_executable(leap WIN32
     CanvasWorkspace.h
     CanvasBar.cpp
     CanvasBar.h
+    LoadingOverlay.cpp
+    LoadingOverlay.h
     MindMapNode.cpp
     MindMapNode.h
     MindMapSummaryItem.cpp
@@ -400,6 +402,15 @@ if(BUILD_TESTING)
     target_link_libraries(mindmap_canvas_bar_test PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets)
     add_test(NAME mindmap_canvas_bar_test COMMAND mindmap_canvas_bar_test)
     set_tests_properties(mindmap_canvas_bar_test PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+    # 加载浮层：延迟出现、阶段文案/进度形态、无取消按钮、画布区几何与主题。
+    add_executable(mindmap_loading_overlay_test
+        tests/LoadingOverlayTest.cpp LoadingOverlay.cpp LoadingOverlay.h
+        UiIcon.cpp UiIcon.h UiTheme.h)
+    target_include_directories(mindmap_loading_overlay_test PRIVATE "${CMAKE_SOURCE_DIR}")
+    target_link_libraries(mindmap_loading_overlay_test PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Svg)
+    add_test(NAME mindmap_loading_overlay_test COMMAND mindmap_loading_overlay_test)
+    set_tests_properties(mindmap_loading_overlay_test PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
     # ReplaceDocumentCommand 往返：插件批量改写文档（LeapDocumentWriter）的底座。
     add_executable(mindmap_document_replace_test

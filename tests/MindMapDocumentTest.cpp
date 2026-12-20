@@ -747,6 +747,98 @@ static int multiCanvasFormatChecks() {
     return 0;
 }
 
+static int loadProgressChecks() {
+    QTemporaryDir dir;
+    CHECK(dir.isValid());
+
+    // 两份画布的文件：读取→解析→解析完成都会收到进度，且加载结果与不传回调一致。
+    MindMapDocument source = MindMapDocument::createNew();
+    const QString firstId = source.currentCanvasId();
+    CHECK(source.setCanvasRoot(firstId, serializedRoot(QStringLiteral("进度根"),
+                                                       {QStringLiteral("进度子")})));
+    const QString secondId = source.addCanvas(QStringLiteral("第二张"));
+    CHECK(source.setCanvasRoot(secondId, serializedRoot(QStringLiteral("第二根"))));
+    CHECK(source.setCurrentCanvasId(secondId));
+    const QString path = dir.filePath(QStringLiteral("progress.leap"));
+    QString saveError;
+    CHECK(source.saveToFile(path, &saveError));
+    CHECK(saveError.isEmpty());
+
+    QVector<MindMapDocument::LoadProgress::Stage> stages;
+    MindMapDocument loaded;
+    QString error = QStringLiteral("stale-error");
+    CHECK(MindMapDocument::loadFromFile(
+        path, &loaded, &error, [&](const MindMapDocument::LoadProgress& progress) {
+            stages.append(progress.stage);
+            return true;
+        }));
+    CHECK(error.isEmpty());
+    CHECK(stages.size() >= 3);
+    CHECK(stages.first() == MindMapDocument::LoadProgress::Stage::Reading);
+    CHECK(stages.at(1) == MindMapDocument::LoadProgress::Stage::Parsing);
+    CHECK(stages.last() == MindMapDocument::LoadProgress::Stage::Parsing);
+    CHECK(loaded.canvases().size() == 2);
+    CHECK(loaded.currentCanvasId() == secondId);
+    CHECK(!loaded.isDirty());
+    CHECK(loaded.filePath() == path);
+
+    // 在读取阶段取消：out 保持原样、error 为空、文件内容不写回。
+    MindMapDocument sentinel = MindMapDocument::createNew();
+    const QString sentinelPath = dir.filePath(QStringLiteral("sentinel.leap"));
+    sentinel.setFilePath(sentinelPath);
+    sentinel.setFileDirty(true);
+    const QString sentinelCurrent = sentinel.currentCanvasId();
+    const QVector<CanvasData> sentinelCanvases = sentinel.canvases();
+    int calls = 0;
+    QString cancelError = QStringLiteral("stale-error");
+    CHECK(!MindMapDocument::loadFromFile(
+        path, &sentinel, &cancelError, [&](const MindMapDocument::LoadProgress&) {
+            ++calls;
+            return false;
+        }));
+    CHECK(calls == 1);
+    CHECK(cancelError.isEmpty());
+    CHECK(sameDocumentState(sentinel, sentinelCanvases, sentinelCurrent, sentinelPath, true));
+
+    // 在读完文件后的解析阶段取消：out 仍保持原样。
+    calls = 0;
+    cancelError = QStringLiteral("stale-error");
+    CHECK(!MindMapDocument::loadFromFile(
+        path, &sentinel, &cancelError, [&](const MindMapDocument::LoadProgress& progress) {
+            ++calls;
+            return progress.stage != MindMapDocument::LoadProgress::Stage::Parsing || calls < 2;
+        }));
+    CHECK(calls >= 2);
+    CHECK(cancelError.isEmpty());
+    CHECK(sameDocumentState(sentinel, sentinelCanvases, sentinelCurrent, sentinelPath, true));
+
+    // 在解析完成前（最后一次 Parsing 回调）取消：结果仍不采用。
+    calls = 0;
+    cancelError = QStringLiteral("stale-error");
+    CHECK(!MindMapDocument::loadFromFile(
+        path, &sentinel, &cancelError, [&](const MindMapDocument::LoadProgress&) {
+            ++calls;
+            return calls < 3;
+        }));
+    CHECK(sameDocumentState(sentinel, sentinelCanvases, sentinelCurrent, sentinelPath, true));
+
+    // 损坏文件：错误信息非空；进度至少报过读取/解析。
+    const QString brokenPath = dir.filePath(QStringLiteral("broken.leap"));
+    CHECK(writeFileBytes(brokenPath, QByteArrayLiteral("{ not json")));
+    MindMapDocument broken;
+    QString brokenError;
+    int brokenCalls = 0;
+    CHECK(!MindMapDocument::loadFromFile(
+        brokenPath, &broken, &brokenError, [&](const MindMapDocument::LoadProgress&) {
+            ++brokenCalls;
+            return true;
+        }));
+    CHECK(brokenCalls >= 2);
+    CHECK(!brokenError.isEmpty());
+    CHECK(broken.canvases().isEmpty());
+    return 0;
+}
+
 static int loadFailureChecks() {
     QTemporaryDir dir;
     CHECK(dir.isValid());
@@ -1040,6 +1132,7 @@ int main(int argc, char** argv) {
     CHECK(importedCanvasChecks() == 0);
     CHECK(legacyMigrationChecks() == 0);
     CHECK(multiCanvasFormatChecks() == 0);
+    CHECK(loadProgressChecks() == 0);
     CHECK(loadFailureChecks() == 0);
     CHECK(saveFailureChecks() == 0);
     qInfo() << "MindMapDocument checks passed";

@@ -1,6 +1,8 @@
 #pragma once
 
 #include "IconTextButton.h"
+#include "MindMapDocument.h"
+#include "MindMapIO.h"
 
 #include <QWidget>
 #include <QEvent>
@@ -29,6 +31,7 @@ class NewUserGuideController;
 class PluginManager;
 class LeapHostBridge;
 class WindowCaptionButton;
+class LoadingOverlay;
 
 namespace QWK {
 class WidgetWindowAgent;
@@ -120,7 +123,20 @@ private:
     // 把 m_scene/m_view/m_undoStack 同步为当前画布，并刷新撤销按钮、缩放、插件桥、标题脏点。
     void bindCurrentCanvas();
     // 文档被替换（新建/打开/导入）后统一走这里：释放旧运行时、接管新文档并重新绑定当前画布。
+    // 新文档当前画布应由 preloadCanvas() 预先建好（release 旧运行时不会丢弃它）。
     void replaceDocument(MindMapDocument* newDoc);
+    // 加载浮层（主窗口画布区顶部）。加载期间锁定所有用户输入且不提供取消。
+    void beginLoading(const QString& title, const QString& detail);
+    void endLoading();
+    // 记录进度文案里的“画布 N”：打开时是即将替换进来的文档，切换时是当前文档。
+    void setLoadingContext(const MindMapDocument* document, const QString& canvasId);
+    void setLoadingDetail(const QString& detail, bool determinate,
+                          int current = 0, int total = 0);
+    bool reportLoadingProgress(const MindMapIO::LoadProgress& progress);
+    bool reportDocumentLoadingProgress(const MindMapDocument::LoadProgress& progress);
+    void pumpLoadingUi();
+    // 切换到指定画布；未加载的画布用浮层显示进度。失败时当前画布保持不变。
+    bool activateCanvasWithOverlay(const QString& id, const QString& title);
     // 底部画布栏的五项操作（新建/切换/重命名/复制/删除），都不进入节点撤销栈。
     void onAddCanvas();
     void onActivateCanvas(const QString& id);
@@ -203,6 +219,13 @@ private:
     // 文档与每画布运行时。m_document 可被新建/打开/导入整体替换。
     MindMapDocument* m_document = nullptr;
     CanvasWorkspace* m_workspace = nullptr;
+    // 画布区顶部的加载浮层；加载期间 m_loading 为 true，所有交互入口据此拒绝重入。
+    LoadingOverlay* m_loadingOverlay = nullptr;
+    bool m_loading = false;
+    QString m_loadingTitle;
+    QString m_loadingCanvasLabel;
+    qint64 m_loadingLastUiMs = 0;
+    int m_loadingLastStage = -1;
     // 撤销/重做按钮只跟随当前画布的撤销栈；换栈时断开上一组连接，避免旧栈状态串台。
     QMetaObject::Connection m_undoCanUndoConnection;
     QMetaObject::Connection m_undoCanRedoConnection;
@@ -259,4 +282,5 @@ protected:
     void showEvent(QShowEvent* event) override;
     void changeEvent(QEvent* event) override;
     void resizeEvent(QResizeEvent* event) override;
+    bool eventFilter(QObject* watched, QEvent* event) override;
 };

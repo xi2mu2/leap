@@ -19,6 +19,7 @@ bool UiColors::s_isDark = false;
 #include "MindMapDocument.h"
 #include "CanvasWorkspace.h"
 #include "CanvasBar.h"
+#include "LoadingOverlay.h"
 #include "PerformanceMetrics.h"
 #include "MindMapImageItem.h"
 #include "MindMapFormulaDialog.h"
@@ -49,6 +50,7 @@ bool UiColors::s_isDark = false;
 #include <QDir>
 #include <QCryptographicHash>
 #include <QDateTime>
+#include <QEventLoop>
 #include <QDebug>
 #include <QToolButton>
 #include <QAbstractButton>
@@ -62,6 +64,7 @@ bool UiColors::s_isDark = false;
 #include <QSettings>
 #include <QSignalBlocker>
 #include <QStyleHints>
+#include <QApplication>
 #include <QGuiApplication>
 #include <QScreen>
 #include <QWindow>
@@ -312,6 +315,10 @@ MainWindow::MainWindow(QWidget* parent)
     setupStatusBar();
     mainLayout->addWidget(m_statusBar);
     setLayout(mainLayout);
+
+    // 加载浮层只盖住画布区（工具栏/状态栏/侧边栏仍可见），由本类按加载状态控制。
+    m_loadingOverlay = new LoadingOverlay(m_workspace);
+    qApp->installEventFilter(this);
 
     m_floatingEditToolbar = new FloatingEditToolbar(this);
     connect(m_floatingEditToolbar, &FloatingEditToolbar::boldRequested, this, &MainWindow::onBold);
@@ -688,24 +695,20 @@ void MainWindow::refreshCanvasBar() {
 }
 
 void MainWindow::onActivateCanvas(const QString& id) {
-    if (!m_workspace || !m_document || id.isEmpty()) return;
+    if (!m_workspace || !m_document || id.isEmpty() || m_loading) return;
     if (id == m_document->currentCanvasId()) {
         refreshCanvasBar();
         return;
     }
-    if (m_workspace->activateCanvas(id)) {
-        refreshCanvasBar();
-    } else {
-        refreshCanvasBar();
-    }
+    activateCanvasWithOverlay(id, QStringLiteral("正在载入画布"));
 }
 
 void MainWindow::onAddCanvas() {
-    if (!m_document || !m_workspace) return;
+    if (!m_document || !m_workspace || m_loading) return;
     const bool wasDirty = m_document->isDirty();
     const QString id = m_document->addCanvas();
     if (id.isEmpty()) return;
-    if (!m_workspace->activateCanvas(id)) {
+    if (!activateCanvasWithOverlay(id, QStringLiteral("正在载入画布"))) {
         // 新画布无法创建运行时时回滚，避免底栏高亮与可见画布不一致。
         m_document->removeCanvas(id);
         m_document->setFileDirty(wasDirty);
@@ -720,7 +723,7 @@ void MainWindow::onAddCanvas() {
 }
 
 void MainWindow::onRenameCanvas(const QString& id, const QString& name) {
-    if (!m_document) return;
+    if (!m_document || m_loading) return;
     if (m_document->renameCanvas(id, name)) {
         refreshCanvasBar();
         updateTitle();
@@ -730,7 +733,7 @@ void MainWindow::onRenameCanvas(const QString& id, const QString& name) {
 }
 
 void MainWindow::onDuplicateCanvas(const QString& id) {
-    if (!m_document || !m_workspace) return;
+    if (!m_document || !m_workspace || m_loading) return;
     // 先把所有已加载画布的最新内容写回文档，副本从最新 JSON 深拷贝。
     if (!m_workspace->syncLoadedCanvases()) {
         QMessageBox::warning(this, QStringLiteral("复制画布"),
@@ -741,7 +744,7 @@ void MainWindow::onDuplicateCanvas(const QString& id) {
     const QString previousCurrentId = m_document->currentCanvasId();
     const QString newId = m_document->duplicateCanvas(id);
     if (!m_document->canvas(newId)) return;
-    if (!m_workspace->activateCanvas(newId)) {
+    if (!activateCanvasWithOverlay(newId, QStringLiteral("正在载入画布"))) {
         m_document->removeCanvas(newId);
         if (m_document->canvas(previousCurrentId)) m_document->setCurrentCanvasId(previousCurrentId);
         m_document->setFileDirty(wasDirty);
@@ -756,7 +759,7 @@ void MainWindow::onDuplicateCanvas(const QString& id) {
 }
 
 void MainWindow::onDeleteCanvas(const QString& id) {
-    if (!m_document || !m_workspace) return;
+    if (!m_document || !m_workspace || m_loading) return;
     if (!m_document->canvas(id)) return;
     if (m_document->canvases().size() <= 1) {
         QMessageBox::information(this, QStringLiteral("删除画布"), QStringLiteral("至少保留一张画布。"));
@@ -778,10 +781,21 @@ void MainWindow::onDeleteCanvas(const QString& id) {
         refreshCanvasBar();
         return;
     }
-    m_workspace->releaseCanvas(id);
-    if (!m_view) {
-        const QString nextId = m_document->currentCanvasId();
-        if (!nextId.isEmpty()) m_workspace->activateCanvas(nextId);
+    // 相邻画布尚未加载时才需要显示进度；已加载画布是瞬时切换。
+    const QString nextId = m_document->currentCanvasId();
+    const bool loadingNext = !nextId.isEmpty() && !m_workspace->isCanvasLoaded(nextId);
+    if (loadingNext) {
+        beginLoading(QStringLiteral("正在载入画布"), QStringLiteral("正在准备画布…"));
+        setLoadingContext(m_document, nextId);
+    }
+    m_workspace->releaseCanvas(id, [this](const MindMapIO::LoadProgress& progress) {
+        return reportLoadingProgress(progress);
+    });
+    if (loadingNext) endLoading();
+    if (!m_workspace->currentView()) {
+        // 相邻画布未能加载：工作区已清空当前运行时，这里同步清掉窗口里借用的
+        // 旧画布指针，避免后续使用悬空指针。画布仍在，用户可从底栏重试切换。
+        bindCurrentCanvas();
     }
     refreshCanvasBar();
     if (m_view) m_view->setFocus();
@@ -1211,6 +1225,162 @@ bool MainWindow::syncLoadedCanvasesAndDocument() {
     return m_workspace->syncLoadedCanvases();
 }
 
+namespace {
+bool isBlockingInputEvent(QEvent::Type type) {
+    switch (type) {
+    case QEvent::MouseButtonPress:
+    case QEvent::MouseButtonRelease:
+    case QEvent::MouseButtonDblClick:
+    case QEvent::MouseMove:
+    case QEvent::Wheel:
+    case QEvent::KeyPress:
+    case QEvent::KeyRelease:
+    case QEvent::ShortcutOverride:
+    case QEvent::Shortcut:
+    case QEvent::ContextMenu:
+    case QEvent::DragEnter:
+    case QEvent::DragMove:
+    case QEvent::DragLeave:
+    case QEvent::Drop:
+        return true;
+    default:
+        return false;
+    }
+}
+} // namespace
+
+bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
+    // 加载期间不接收任何用户输入：既避免在构建/布局中途切画布、编辑，
+    // 也避免旧画布上的点击在加载结束后才生效。重绘/定时器照常。
+    if (m_loading && event && isBlockingInputEvent(event->type())) return true;
+    return QWidget::eventFilter(watched, event);
+}
+
+void MainWindow::beginLoading(const QString& title, const QString& detail) {
+    if (m_loading) return;
+    m_loading = true;
+    m_loadingTitle = title;
+    m_loadingCanvasLabel.clear();
+    m_loadingLastStage = -1;
+    m_loadingLastUiMs = 0;
+    if (m_floatingEditToolbar) m_floatingEditToolbar->hide();
+    if (m_loadingOverlay) {
+        m_loadingOverlay->begin(title, detail);
+        m_loadingOverlay->raise();
+    }
+}
+
+void MainWindow::endLoading() {
+    if (!m_loading) return;
+    // processEvents(ExcludeUserInputEvents) 会把加载期间的用户输入排队而不是丢弃；
+    // 在解除锁定前先派发一轮（此时 m_loading 仍为 true，事件过滤器会拦下它们），
+    // 避免加载结束后这些旧点击落到新画布/工具栏上生效。
+    QApplication::processEvents();
+    m_loading = false;
+    m_loadingLastStage = -1;
+    if (m_loadingOverlay) m_loadingOverlay->finish();
+}
+
+void MainWindow::setLoadingContext(const MindMapDocument* document, const QString& canvasId) {
+    m_loadingCanvasLabel.clear();
+    if (!document || canvasId.isEmpty()) return;
+    const QVector<CanvasData> canvases = document->canvases();
+    for (int i = 0; i < canvases.size(); ++i) {
+        if (canvases.at(i).id == canvasId) {
+            m_loadingCanvasLabel = QStringLiteral("画布 %1").arg(i + 1);
+            return;
+        }
+    }
+}
+
+void MainWindow::setLoadingDetail(const QString& detail, bool determinate,
+                                  int current, int total) {
+    if (!m_loading || !m_loadingOverlay) return;
+    m_loadingOverlay->setState(m_loadingTitle, detail, determinate, current, total);
+    m_loadingOverlay->raise();
+}
+
+void MainWindow::pumpLoadingUi() {
+    // 加载不提供取消，期间屏蔽用户输入，但要让重绘与浮层自身的延迟显示计时器运行。
+    QApplication::processEvents(QEventLoop::ExcludeUserInputEvents);
+}
+
+bool MainWindow::reportDocumentLoadingProgress(const MindMapDocument::LoadProgress& progress) {
+    if (!m_loading) return true;
+    const QString detail = progress.stage == MindMapDocument::LoadProgress::Stage::Reading
+        ? QStringLiteral("正在读取文件…")
+        : QStringLiteral("正在解析文件…");
+    setLoadingDetail(detail, false);
+    pumpLoadingUi();
+    m_loadingLastUiMs = QDateTime::currentMSecsSinceEpoch();
+    return true;
+}
+
+bool MainWindow::reportLoadingProgress(const MindMapIO::LoadProgress& progress) {
+    if (!m_loading) return true;
+
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    const int stageKey = static_cast<int>(progress.stage);
+    // 布局阶段只有几步（布局/整理/概要/连线），每一步都刷新，保证大画布期间界面有响应。
+    const bool layoutStep = progress.stage == MindMapIO::LoadProgress::Stage::Layout;
+    const bool important = layoutStep || stageKey != m_loadingLastStage || progress.current <= 1
+        || (progress.total > 0 && progress.current >= progress.total);
+    // 大型画布可能成千上万个节点，节流到约 30fps，避免每个节点都重排界面。
+    if (!important && now - m_loadingLastUiMs < 33) return true;
+
+    auto withCanvas = [this](const QString& text) {
+        return m_loadingCanvasLabel.isEmpty()
+            ? text
+            : m_loadingCanvasLabel + QStringLiteral(" · ") + text;
+    };
+
+    QString detail;
+    bool determinate = false;
+    int current = 0;
+    int total = 0;
+    switch (progress.stage) {
+    case MindMapIO::LoadProgress::Stage::Parsing:
+        detail = withCanvas(QStringLiteral("正在读取画布…"));
+        break;
+    case MindMapIO::LoadProgress::Stage::BuildingNodes:
+        detail = withCanvas(QStringLiteral("正在创建节点 %1 / %2")
+                                .arg(progress.current).arg(progress.total));
+        determinate = true;
+        current = progress.current;
+        total = progress.total;
+        break;
+    case MindMapIO::LoadProgress::Stage::Finalizing:
+        detail = withCanvas(QStringLiteral("正在完成内容恢复…"));
+        break;
+    case MindMapIO::LoadProgress::Stage::Layout:
+        detail = withCanvas(QStringLiteral("正在计算布局…"));
+        break;
+    }
+
+    m_loadingLastStage = stageKey;
+    m_loadingLastUiMs = now;
+    setLoadingDetail(detail, determinate, current, total);
+    pumpLoadingUi();
+    return true;
+}
+
+bool MainWindow::activateCanvasWithOverlay(const QString& id, const QString& title) {
+    if (!m_document || !m_workspace || id.isEmpty() || m_loading) return false;
+    if (!m_document->canvas(id)) return false;
+
+    // 已加载画布切换是瞬时的，不显示浮层；只有首次反序列化/布局才需要进度。
+    if (m_workspace->isCanvasLoaded(id)) return m_workspace->activateCanvas(id);
+
+    beginLoading(title, QStringLiteral("正在准备画布…"));
+    setLoadingContext(m_document, id);
+    const bool ok = m_workspace->activateCanvasWithProgress(
+        id, [this](const MindMapIO::LoadProgress& progress) {
+            return reportLoadingProgress(progress);
+        });
+    endLoading();
+    return ok;
+}
+
 // 新建/打开/导入共用的文档替换入口：释放旧运行时，接管新文档，重新绑定当前画布。
 // 调用方负责已经完成保存询问，并在成功后按来源发送插件的 documentLoaded 通知。
 void MainWindow::replaceDocument(MindMapDocument* newDoc) {
@@ -1276,6 +1446,10 @@ void MainWindow::updateEditButtonsVisibility() {
 
 void MainWindow::updateFloatingEditToolbar() {
     if (!m_floatingEditToolbar || !m_view || !m_scene || !m_toolbar) return;
+    if (m_loading) {
+        m_floatingEditToolbar->hide();
+        return;
+    }
 
     MindMapNode* editingNode = MindMapNode::findEditingNode(m_scene);
     if (!editingNode || !editingNode->isEditing()) {
@@ -1970,6 +2144,7 @@ void MainWindow::checkEULA() {
 }
 
 void MainWindow::onNew() {
+    if (m_loading) return;
     auto choice = askSaveChanges();
     if (choice == MainWindow::SaveChoice::Cancelled) return;
 
@@ -1979,12 +2154,29 @@ void MainWindow::onNew() {
     }
 
     // 新文档：文档模型负责默认节点树；运行时由 replaceDocument() 重建。
-    replaceDocument(new MindMapDocument(MindMapDocument::createNew()));
+    // 同样走预载→接管，保证新建与打开/切换的加载路径一致。
+    MindMapDocument fresh = MindMapDocument::createNew();
+    const QString freshId = fresh.currentCanvasId();
+    beginLoading(QStringLiteral("正在打开思维导图"), QStringLiteral("正在准备画布…"));
+    setLoadingContext(&fresh, freshId);
+    const bool preloaded = m_workspace->preloadCanvas(
+        fresh, freshId, [this](const MindMapIO::LoadProgress& progress) {
+            return reportLoadingProgress(progress);
+        });
+    endLoading();
+    if (!preloaded) {
+        m_workspace->discardPreloadedCanvas();
+        QMessageBox::warning(this, QStringLiteral("新建文档"),
+                             QStringLiteral("无法创建默认画布，未新建文档。"));
+        return;
+    }
+    replaceDocument(new MindMapDocument(fresh));
     updateTitle();
     if (m_pluginHost) m_pluginHost->notifyDocumentLoaded(QString());
 }
 
 void MainWindow::onSave() {
+    if (m_loading) return;
     const QString filePath = m_document ? m_document->filePath() : QString();
     if (filePath.isEmpty()) {
         onSaveAs();
@@ -2006,7 +2198,7 @@ void MainWindow::onSaveAs() {
 
 bool MainWindow::performSave(const QString& filePath) {
     PerformanceMetrics::ScopedTimer timer(PerformanceMetrics::Stage::SavePerform);
-    if (!m_document) return false;
+    if (!m_document || m_loading) return false;
 
     // 先把所有已加载画布的运行时内容写回文档模型，保证未访问画布保留原 JSON、
     // 访问过的画布是最新内容，然后整份写入多画布格式。
@@ -2044,6 +2236,7 @@ bool MainWindow::performSave(const QString& filePath) {
 }
 
 bool MainWindow::openFile(const QString& filePath) {
+    if (m_loading) return false;
     // .mmd / .mermaid / .md 走导入路径，其余仍按 leap 文档打开
     if (MindMapMermaidImporter::isMermaidFilePath(filePath)) {
         return performImportMermaid(filePath);
@@ -2067,14 +2260,28 @@ bool MainWindow::performOpen(const QString& filePath) {
 
     // 先把文件读进临时文档：解析失败、格式不对都不会碰当前文档，也不再需要
     // 重建旧场景来“恢复”。多画布与旧单根文件都由 MindMapDocument 统一读取。
+    auto readDocument = [&](MindMapDocument* into, const QString& warningTitle) {
+        MindMapDocument loaded;
+        beginLoading(QStringLiteral("正在打开思维导图"), QStringLiteral("正在读取文件…"));
+        QString loadError;
+        const bool ok = MindMapDocument::loadFromFile(
+            pathToOpen, &loaded, &loadError,
+            [this](const MindMapDocument::LoadProgress& progress) {
+                return reportDocumentLoadingProgress(progress);
+            });
+        endLoading();
+        if (!ok) {
+            qWarning().noquote() << "[open] failed:" << pathToOpen << loadError;
+            QMessageBox::warning(this, warningTitle, QString("无法解析文件或格式不正确"));
+            return false;
+        }
+        *into = loaded;
+        return true;
+    };
     MindMapDocument loaded;
-    QString loadError;
-    if (!MindMapDocument::loadFromFile(pathToOpen, &loaded, &loadError)) {
-        qWarning().noquote() << "[open] failed:" << pathToOpen << loadError;
-        QMessageBox::warning(this, QString("打开失败"), QString("无法解析文件或格式不正确"));
-        return false;
-    }
+    if (!readDocument(&loaded, QString("打开失败"))) return false;
 
+    const bool modifiedBeforeAsk = documentIsModified();
     auto choice = askSaveChanges();
     if (choice == MainWindow::SaveChoice::Cancelled) return false;
     if (choice == MainWindow::SaveChoice::Discarded) {
@@ -2082,13 +2289,10 @@ bool MainWindow::performOpen(const QString& filePath) {
     }
     // 先读入再询问保存的流程有个顺序陷阱：如果用户选择保存，工作区会把当前修改
     // 写回磁盘（可能正是 pathToOpen 这个文件），而 loaded 仍是保存前读出的旧内容。
-    // 因此保存成功后必须重新读取一次待打开文件，避免用旧内容覆盖刚保存的修改。
-    if (choice == MainWindow::SaveChoice::Saved) {
-        if (!MindMapDocument::loadFromFile(pathToOpen, &loaded, &loadError)) {
-            qWarning().noquote() << "[open] reload failed after save:" << pathToOpen << loadError;
-            QMessageBox::warning(this, QString("打开失败"), QString("保存后无法重新读取文件。"));
-            return false;
-        }
+    // 因此真正保存过（文档原本就有修改）后必须重新读取一次待打开文件。
+    // 未修改时 askSaveChanges() 也返回 Saved，但并没有写盘，不必重复读文件。
+    if (choice == MainWindow::SaveChoice::Saved && modifiedBeforeAsk) {
+        if (!readDocument(&loaded, QString("打开失败"))) return false;
     }
 
     // 恢复自动备份时，文档路径仍指向原文件，并把文档标脏，让用户保存时写回原文件；
@@ -2096,6 +2300,23 @@ bool MainWindow::performOpen(const QString& filePath) {
     const bool restoredFromBackup = (pathToOpen != filePath);
     loaded.setFilePath(filePath);
     if (restoredFromBackup) loaded.setFileDirty(true);
+
+    // 先把新文档的当前画布建成运行时：失败时不替换旧文档，成功则 replaceDocument()
+    // 会直接接管它，避免文档已经换掉却显示不出画布的过渡状态。
+    const QString activeId = loaded.currentCanvasId();
+    beginLoading(QStringLiteral("正在打开思维导图"), QStringLiteral("正在准备画布…"));
+    setLoadingContext(&loaded, activeId);
+    const bool preloaded = m_workspace->preloadCanvas(
+        loaded, activeId,
+        [this](const MindMapIO::LoadProgress& progress) {
+            return reportLoadingProgress(progress);
+        });
+    endLoading();
+    if (!preloaded) {
+        m_workspace->discardPreloadedCanvas();
+        QMessageBox::warning(this, QString("打开失败"), QString("无法显示文件中的画布内容"));
+        return false;
+    }
 
     replaceDocument(new MindMapDocument(loaded));
     addRecentFile(filePath);
@@ -2220,6 +2441,7 @@ bool MainWindow::confirmBackupRestore(const QString& filePath, QString* pathToOp
 }
 
 void MainWindow::performAutoBackup() {
+    if (m_loading) return;
     if (!m_document || !documentIsModified()) return;
 
     const QString filePath = m_document->filePath();
@@ -2814,7 +3036,12 @@ bool MainWindow::appendImportedCanvas(const QJsonObject& rootJson, const QString
                              QStringLiteral("内容解析成功，但无法生成思维导图节点。"));
         return false;
     }
-    MindMapNode* probe = MindMapIO::deserialize(rootJson, nullptr);
+    beginLoading(QStringLiteral("正在载入画布"), QStringLiteral("正在准备画布…"));
+    MindMapNode* probe = MindMapIO::deserialize(
+        rootJson, nullptr, [this](const MindMapIO::LoadProgress& progress) {
+            return reportLoadingProgress(progress);
+        });
+    endLoading();
     if (!probe) {
         QMessageBox::warning(this, QStringLiteral("导入失败"),
                              QStringLiteral("内容解析成功，但无法生成思维导图节点。"));
@@ -2842,7 +3069,7 @@ bool MainWindow::appendImportedCanvas(const QJsonObject& rootJson, const QString
                              QStringLiteral("内容解析成功，但无法生成思维导图节点。"));
         return false;
     }
-    if (!m_workspace->activateCanvas(newId)) {
+    if (!activateCanvasWithOverlay(newId, QStringLiteral("正在载入画布"))) {
         // 新画布内容已写入文档但运行时加载失败：把文档当前画布切回导入前那张，
         // 避免标题/高亮与可见视图不一致；画布保留，用户仍可在底栏重试切换。
         if (m_document->canvas(previousCurrentId)) {
@@ -3152,6 +3379,7 @@ void MainWindow::applyTheme(bool dark) {
     for (MindMapView* view : views) applyCanvasViewTheme(view, dark);
 
     // 2. 主窗口自绘标题栏、命令栏、状态栏、菜单和按钮
+    if (m_loadingOverlay) m_loadingOverlay->applyTheme(dark);
     updateWindowChrome(dark);
     // 侧边栏与画布同处一层，滚动条与背景各自套一份同样的样式，
     // 否则深色模式下侧边栏会是一条亮色竖条。
@@ -3299,6 +3527,10 @@ MainWindow::SaveChoice MainWindow::askSaveChanges() {
 }
 
 void MainWindow::closeEvent(QCloseEvent* event) {
+    if (m_loading) {
+        event->ignore();
+        return;
+    }
     auto choice = askSaveChanges();
     if (choice == MainWindow::SaveChoice::Cancelled) {
         event->ignore();
