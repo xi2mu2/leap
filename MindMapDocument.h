@@ -42,9 +42,14 @@ public:
 
     // 新增一张空根画布，插在当前画布之后并切过去。baseName 省略/空白时为“未命名”。
     QString addCanvas(const QString& baseName = QStringLiteral("未命名"));
+    // 底部“+”按钮：空根画布，无条件追加到列表末尾并切过去；命名规则同 addCanvas。
+    QString appendCanvas(const QString& baseName = QStringLiteral("未命名"));
     bool renameCanvas(const QString& id, const QString& name);
     // 深拷贝源画布，插在源之后并切过去；源不存在时返回空字符串。
     QString duplicateCanvas(const QString& id);
+    // 把画布移动到 targetIndex（0 起，按移动后的顺序）。只改顺序，不切换当前画布；
+    // 位置没变时不置脏但仍返回 true；未知 id 或越界返回 false 且不改任何状态。
+    bool moveCanvas(const QString& id, int targetIndex);
     // 最后一张拒绝删除；删除当前时切到相邻画布。返回是否删除。
     bool removeCanvas(const QString& id);
     // 回写运行时最新 root JSON；仅节点内容变化，不置文档脏。

@@ -636,6 +636,7 @@ void MainWindow::setupStatusBar() {
     connect(m_canvasBar, &CanvasBar::renameRequested, this, &MainWindow::onRenameCanvas);
     connect(m_canvasBar, &CanvasBar::duplicateRequested, this, &MainWindow::onDuplicateCanvas);
     connect(m_canvasBar, &CanvasBar::deleteRequested, this, &MainWindow::onDeleteCanvas);
+    connect(m_canvasBar, &CanvasBar::canvasMoveRequested, this, &MainWindow::onMoveCanvas);
     refreshCanvasBar();
 
     m_zoomOutBtn = new QToolButton(m_statusBar);
@@ -706,11 +707,16 @@ void MainWindow::onActivateCanvas(const QString& id) {
 void MainWindow::onAddCanvas() {
     if (!m_document || !m_workspace || m_loading) return;
     const bool wasDirty = m_document->isDirty();
-    const QString id = m_document->addCanvas();
+    const QString previousCurrentId = m_document->currentCanvasId();
+    // 底部“+”按钮：新画布始终追加到列表末尾，不插在当前画布之后。
+    const QString id = m_document->appendCanvas();
     if (id.isEmpty()) return;
     if (!activateCanvasWithOverlay(id, QStringLiteral("正在载入画布"))) {
         // 新画布无法创建运行时时回滚，避免底栏高亮与可见画布不一致。
         m_document->removeCanvas(id);
+        if (m_document->canvas(previousCurrentId)) {
+            m_document->setCurrentCanvasId(previousCurrentId);
+        }
         m_document->setFileDirty(wasDirty);
         refreshCanvasBar();
         QMessageBox::warning(this, QStringLiteral("新建画布"),
@@ -755,6 +761,17 @@ void MainWindow::onDuplicateCanvas(const QString& id) {
     }
     refreshCanvasBar();
     if (m_view) m_view->setFocus();
+    updateTitle();
+}
+
+void MainWindow::onMoveCanvas(const QString& id, int targetIndex) {
+    if (!m_document || !m_workspace || m_loading) return;
+    // 拖动只改画布顺序，不切换当前画布，也不重建任何运行时或进入节点撤销栈。
+    if (!m_document->moveCanvas(id, targetIndex)) {
+        refreshCanvasBar();
+        return;
+    }
+    refreshCanvasBar();
     updateTitle();
 }
 

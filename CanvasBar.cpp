@@ -1,5 +1,6 @@
 #include "CanvasBar.h"
 
+#include <QApplication>
 #include <QContextMenuEvent>
 #include <QEvent>
 #include <QHBoxLayout>
@@ -62,9 +63,10 @@ QSize CanvasBar::sizeHint() const {
 }
 
 void CanvasBar::setCanvasItems(const QVector<Item>& items, const QString& currentId) {
-    // 列表变化（删除/重排/提交重命名后刷新）时一律结束正在进行的重命名，
-    // 避免编辑框绑到即将被重建的旧按钮上。
+    // 列表变化（删除/重排/提交重命名后刷新）时一律结束正在进行的重命名/拖动，
+    // 避免编辑框或拖动状态绑到即将被重建的旧按钮上。
     if (m_editor) finishRename(false);
+    finishDrag(false);
     m_items = items;
     m_currentId = currentId;
 
@@ -135,6 +137,8 @@ QToolButton* CanvasBar::canvasButton(const QString& id) const {
 void CanvasBar::beginRename(const QString& id) {
     QToolButton* button = canvasButton(id);
     if (!button) return;
+    // 双击进入重命名时可能还留着按下状态，清掉避免重命名后被误判为拖动。
+    finishDrag(false);
     if (m_editor) finishRename(false);
 
     const QString original = button->property("canvasName").toString();
@@ -191,6 +195,70 @@ void CanvasBar::finishRename(bool commit) {
     }
 }
 
+int CanvasBar::dragTargetIndex(const QPoint& globalPos) const {
+    if (!m_tabs || !m_dragButton) return -1;
+    const QPoint pos = m_tabs->mapFromGlobal(globalPos);
+    // 目标序号 = 拖动后该按钮前面应有几张画布：指针越过了中心点的其他按钮。
+    int target = 0;
+    for (QToolButton* button : m_buttons) {
+        if (button == m_dragButton) continue;
+        const QPoint center = button->geometry().center();
+        if (center.x() < pos.x()) ++target;
+    }
+    return qBound(0, target, m_buttons.size() - 1);
+}
+
+void CanvasBar::applyDragTarget(int targetIndex) {
+    if (!m_dragButton || targetIndex < 0) return;
+    const int oldIndex = m_buttons.indexOf(m_dragButton);
+    if (oldIndex < 0 || oldIndex == targetIndex) return;
+
+    m_buttons.move(oldIndex, targetIndex);
+    m_tabsLayout->removeWidget(m_dragButton);
+    m_tabsLayout->insertWidget(targetIndex, m_dragButton);
+    m_tabsLayout->activate();
+    updateTabsGeometry();
+}
+
+void CanvasBar::beginDrag(QToolButton* button, const QPoint& globalPos) {
+    if (!button || !m_buttons.contains(button)) return;
+    m_dragButton = button;
+    m_dragStartIndex = m_buttons.indexOf(button);
+    m_dragging = true;
+    m_dragPressGlobalPos = globalPos;
+    button->setDown(false);
+    button->setCursor(Qt::ClosedHandCursor);
+    updateTabsGeometry();
+}
+
+void CanvasBar::updateDrag(const QPoint& globalPos) {
+    if (!m_dragging || !m_dragButton) return;
+    const int target = dragTargetIndex(globalPos);
+    if (target >= 0 && target != m_buttons.indexOf(m_dragButton)) {
+        applyDragTarget(target);
+    }
+}
+
+void CanvasBar::finishDrag(bool commit) {
+    if (!m_dragging && !m_dragButton && !m_pressedButton) return;
+    QToolButton* button = m_dragButton;
+    const bool wasDragging = m_dragging;
+    const int startIndex = m_dragStartIndex;
+    m_dragging = false;
+    m_dragButton = nullptr;
+    m_dragStartIndex = -1;
+    m_pressedButton = nullptr;
+    if (button) {
+        button->setCursor(Qt::PointingHandCursor);
+    }
+    if (wasDragging && button && commit) {
+        const int target = m_buttons.indexOf(button);
+        if (target >= 0 && target != startIndex) {
+            emit canvasMoveRequested(button->property("canvasId").toString(), target);
+        }
+    }
+}
+
 void CanvasBar::showCanvasMenu(const QString& id, const QPoint& globalPos) {
     auto* menu = new QMenu(this);
     menu->setAttribute(Qt::WA_DeleteOnClose);
@@ -212,7 +280,35 @@ bool CanvasBar::eventFilter(QObject* watched, QEvent* event) {
     if (auto* button = qobject_cast<QToolButton*>(watched)) {
         if (button->objectName() == QLatin1String("canvasTab")) {
             const QString id = button->property("canvasId").toString();
-            if (event->type() == QEvent::MouseButtonDblClick) {
+            if (event->type() == QEvent::MouseButtonPress) {
+                auto* mouse = static_cast<QMouseEvent*>(event);
+                if (mouse->button() == Qt::LeftButton && !m_dragging) {
+                    m_pressedButton = button;
+                    m_dragPressGlobalPos = mouse->globalPosition().toPoint();
+                }
+            } else if (event->type() == QEvent::MouseMove) {
+                auto* mouse = static_cast<QMouseEvent*>(event);
+                if (m_pressedButton == button && (mouse->buttons() & Qt::LeftButton)) {
+                    if (!m_dragging) {
+                        const QPoint delta = mouse->globalPosition().toPoint() - m_dragPressGlobalPos;
+                        if (delta.manhattanLength() >= QApplication::startDragDistance()) {
+                            beginDrag(button, mouse->globalPosition().toPoint());
+                        }
+                    }
+                    if (m_dragging) {
+                        updateDrag(mouse->globalPosition().toPoint());
+                        return true;
+                    }
+                }
+            } else if (event->type() == QEvent::MouseButtonRelease && m_dragging
+                       && button == m_dragButton) {
+                updateDrag(static_cast<QMouseEvent*>(event)->globalPosition().toPoint());
+                finishDrag(true);
+                // 拖完松手不能同时触发切换；按钮的 clicked 由这里吞掉。
+                return true;
+            } else if (event->type() == QEvent::MouseButtonRelease && m_pressedButton == button) {
+                m_pressedButton = nullptr;
+            } else if (event->type() == QEvent::MouseButtonDblClick) {
                 if (static_cast<QMouseEvent*>(event)->button() == Qt::LeftButton) {
                     beginRename(id);
                     return true;

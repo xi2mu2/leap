@@ -154,6 +154,99 @@ int contextMenuAndScroll() {
     return 0;
 }
 
+// 鼠标拖动：按住画布按钮越过阈值后，按钮随指针越过其他按钮实时换位；
+// 松开时只发一次目标序号，不把这次拖动当成点击激活。
+int dragReorder() {
+    CanvasBar bar;
+    bar.resize(600, 28);
+    bar.show();
+    QVector<CanvasBar::Item> items;
+    items.append({QStringLiteral("a"), QStringLiteral("A")});
+    items.append({QStringLiteral("b"), QStringLiteral("B")});
+    items.append({QStringLiteral("c"), QStringLiteral("C")});
+    bar.setCanvasItems(items, QStringLiteral("b"));
+    QApplication::processEvents();
+
+    QToolButton* a = buttonWithText(bar, QStringLiteral("A"));
+    QToolButton* b = buttonWithText(bar, QStringLiteral("B"));
+    QToolButton* c = buttonWithText(bar, QStringLiteral("C"));
+    CHECK(a && b && c);
+
+    QStringList moved;
+    int movedTo = -1;
+    QObject::connect(&bar, &CanvasBar::canvasMoveRequested,
+                     [&](const QString& id, int target) { moved.append(id); movedTo = target; });
+    QStringList activated;
+    QObject::connect(&bar, &CanvasBar::canvasActivated,
+                     [&](const QString& id) { activated.append(id); });
+
+    // 事件用全局坐标构造，目标控件的本地坐标由 Qt 事件系统换算。
+    auto sendMouse = [](QWidget* target, QEvent::Type type, const QPoint& global,
+                        Qt::MouseButton button, Qt::MouseButtons buttons) {
+        QMouseEvent event(type, QPointF(target->mapFromGlobal(global)), QPointF(global),
+                          button, buttons, Qt::NoModifier);
+        QApplication::sendEvent(target, &event);
+    };
+
+    // A 拖到 C 的右侧（目标序号 2）。
+    const QPoint start = a->mapToGlobal(a->rect().center());
+    const QPoint cCenter = c->mapToGlobal(c->rect().center());
+    const QPoint target(cCenter.x() + c->width() / 2 + 10, start.y());
+    sendMouse(a, QEvent::MouseButtonPress, start, Qt::LeftButton, Qt::LeftButton);
+    sendMouse(a, QEvent::MouseMove, start + QPoint(QApplication::startDragDistance() + 2, 0),
+              Qt::NoButton, Qt::LeftButton);
+    QApplication::processEvents();
+    sendMouse(a, QEvent::MouseMove, target, Qt::NoButton, Qt::LeftButton);
+    QApplication::processEvents();
+    // 实时让位：松开前 B、C 已经在 A 的左边。
+    CHECK(b->x() < a->x());
+    CHECK(c->x() < a->x());
+    CHECK(moved.isEmpty()); // 松开前不提交顺序
+    sendMouse(a, QEvent::MouseButtonRelease, target, Qt::LeftButton, Qt::NoButton);
+    QApplication::processEvents();
+    CHECK(moved == QStringList{QStringLiteral("a")});
+    CHECK(movedTo == 2);
+    CHECK(activated.isEmpty()); // 拖动结束不能触发切换
+    CHECK(b->x() < a->x());
+    CHECK(c->x() < a->x());
+
+    // C 从最右拖到最左（目标序号 0），顺序实时变为 C、B、A。
+    moved.clear();
+    movedTo = -1;
+    const QPoint cStart = c->mapToGlobal(c->rect().center());
+    const QPoint leftOfA(bar.mapToGlobal(QPoint(0, cStart.y())).x() + 2, cStart.y());
+    sendMouse(c, QEvent::MouseButtonPress, cStart, Qt::LeftButton, Qt::LeftButton);
+    sendMouse(c, QEvent::MouseMove, cStart + QPoint(-(QApplication::startDragDistance() + 2), 0),
+              Qt::NoButton, Qt::LeftButton);
+    QApplication::processEvents();
+    sendMouse(c, QEvent::MouseMove, leftOfA, Qt::NoButton, Qt::LeftButton);
+    QApplication::processEvents();
+    CHECK(c->x() < a->x());
+    CHECK(c->x() < b->x());
+    sendMouse(c, QEvent::MouseButtonRelease, leftOfA, Qt::LeftButton, Qt::NoButton);
+    QApplication::processEvents();
+    CHECK(moved == QStringList{QStringLiteral("c")});
+    CHECK(movedTo == 0);
+    CHECK(activated.isEmpty());
+
+    // 没超过拖动阈值就松开：只是普通点击，不重排。
+    bar.setCanvasItems(items, QStringLiteral("b"));
+    QApplication::processEvents();
+    a = buttonWithText(bar, QStringLiteral("A"));
+    CHECK(a != nullptr);
+    moved.clear();
+    movedTo = -1;
+    activated.clear();
+    const QPoint clickPos = a->mapToGlobal(a->rect().center());
+    sendMouse(a, QEvent::MouseButtonPress, clickPos, Qt::LeftButton, Qt::LeftButton);
+    sendMouse(a, QEvent::MouseMove, clickPos + QPoint(1, 0), Qt::NoButton, Qt::LeftButton);
+    sendMouse(a, QEvent::MouseButtonRelease, clickPos + QPoint(1, 0), Qt::LeftButton, Qt::NoButton);
+    QApplication::processEvents();
+    CHECK(moved.isEmpty());
+    CHECK(activated == QStringList{QStringLiteral("a")});
+    return 0;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -161,6 +254,7 @@ int main(int argc, char** argv) {
     if (int rc = clickSwitchAndAdd()) return rc;
     if (int rc = inlineRename()) return rc;
     if (int rc = contextMenuAndScroll()) return rc;
+    if (int rc = dragReorder()) return rc;
     qInfo() << "CanvasBar tests passed";
     return 0;
 }

@@ -554,6 +554,97 @@ static int currentDirtyAndRootChecks() {
     return 0;
 }
 
+// 加号按钮的新建画布：无论当前在哪张，都追加到画布列表末尾并切过去。
+static int appendCanvasChecks() {
+    MindMapDocument document = MindMapDocument::createNew();
+    const QString firstId = document.currentCanvasId();
+    const QString secondId = document.addCanvas(QStringLiteral("第二张"));
+    const QString thirdId = document.addCanvas(QStringLiteral("第三张"));
+    CHECK(document.setCurrentCanvasId(firstId));
+    document.markClean();
+
+    const QString appendedId = document.appendCanvas(QStringLiteral("末尾画布"));
+    CHECK(!appendedId.isEmpty());
+    CHECK(isUuidWithoutBraces(appendedId));
+    CHECK(document.canvases().size() == 4);
+    CHECK(document.canvases().at(0).id == firstId);
+    CHECK(document.canvases().at(1).id == secondId);
+    CHECK(document.canvases().at(2).id == thirdId);
+    CHECK(document.canvases().at(3).id == appendedId);
+    CHECK(document.currentCanvasId() == appendedId);
+    CHECK(document.canvas(appendedId)->name == QStringLiteral("末尾画布"));
+    CHECK(countNodes(document.canvas(appendedId)->root) == 1);
+    CHECK(document.isDirty());
+
+    // 连续追加仍留在末尾；默认基名沿用自动编号。
+    const QString appended2Id = document.appendCanvas();
+    CHECK(document.canvases().size() == 5);
+    CHECK(document.canvases().at(4).id == appended2Id);
+    CHECK(document.canvas(appended2Id)->name == QStringLiteral("未命名 2"));
+    CHECK(document.currentCanvasId() == appended2Id);
+    return 0;
+}
+
+// 画布排序：移动只改顺序与脏状态，当前画布 id 不变；索引越界/未知 id 拒绝。
+static int moveCanvasChecks() {
+    MindMapDocument document = MindMapDocument::createNew();
+    const QString a = document.currentCanvasId();
+    const QString b = document.addCanvas(QStringLiteral("B"));
+    const QString c = document.addCanvas(QStringLiteral("C"));
+    CHECK(document.setCurrentCanvasId(b));
+    document.markClean();
+
+    CHECK(document.moveCanvas(a, 2));
+    CHECK(document.canvases().at(0).id == b);
+    CHECK(document.canvases().at(1).id == c);
+    CHECK(document.canvases().at(2).id == a);
+    CHECK(document.currentCanvasId() == b);
+    CHECK(document.isDirty());
+
+    // 放到原位是合法操作，但不应重新置脏。
+    document.markClean();
+    CHECK(document.moveCanvas(a, 2));
+    CHECK(!document.isDirty());
+    CHECK(document.currentCanvasId() == b);
+
+    // 移动当前画布也不改变当前 id。
+    CHECK(document.moveCanvas(b, 1));
+    CHECK(document.canvases().at(0).id == c);
+    CHECK(document.canvases().at(1).id == b);
+    CHECK(document.canvases().at(2).id == a);
+    CHECK(document.currentCanvasId() == b);
+    CHECK(document.isDirty());
+
+    document.markClean();
+    const QVector<CanvasData> before = document.canvases();
+    CHECK(!document.moveCanvas(QStringLiteral("missing"), 0));
+    CHECK(!document.moveCanvas(b, -1));
+    CHECK(!document.moveCanvas(b, 3));
+    CHECK(sameCanvases(document.canvases(), before));
+    CHECK(document.currentCanvasId() == b);
+    CHECK(!document.isDirty());
+
+    // 顺序随文件保存/打开往返，当前画布仍是 b。
+    QTemporaryDir dir;
+    CHECK(dir.isValid());
+    const QString path = dir.filePath(QStringLiteral("order.leap"));
+    QString error = QStringLiteral("stale-error");
+    CHECK(document.saveToFile(path, &error));
+    CHECK(error.isEmpty());
+    MindMapDocument loaded;
+    CHECK(MindMapDocument::loadFromFile(path, &loaded, &error));
+    CHECK(error.isEmpty());
+    CHECK(loaded.canvases().size() == 3);
+    CHECK(loaded.canvases().at(0).id == c);
+    CHECK(loaded.canvases().at(1).id == b);
+    CHECK(loaded.canvases().at(2).id == a);
+    CHECK(loaded.canvas(a)->name == QStringLiteral("未命名"));
+    CHECK(loaded.canvas(b)->name == QStringLiteral("B"));
+    CHECK(loaded.canvas(c)->name == QStringLiteral("C"));
+    CHECK(loaded.currentCanvasId() == b);
+    return 0;
+}
+
 static int importedCanvasChecks() {
     MindMapDocument document = MindMapDocument::createNew();
     const QString firstId = document.currentCanvasId();
@@ -1125,6 +1216,8 @@ int main(int argc, char** argv) {
     CHECK(versionChecks() == 0);
     CHECK(defaultTreeChecks() == 0);
     CHECK(addCanvasChecks() == 0);
+    CHECK(appendCanvasChecks() == 0);
+    CHECK(moveCanvasChecks() == 0);
     CHECK(namingChecks() == 0);
     CHECK(duplicateChecks() == 0);
     CHECK(removeChecks() == 0);

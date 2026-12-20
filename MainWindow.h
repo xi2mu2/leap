@@ -143,6 +143,7 @@ private:
     void onRenameCanvas(const QString& id, const QString& name);
     void onDuplicateCanvas(const QString& id);
     void onDeleteCanvas(const QString& id);
+    void onMoveCanvas(const QString& id, int targetIndex);
     void refreshCanvasBar();
     bool documentIsModified() const;
     // 保存前把所有已加载画布序列化回文档；任一画布失败返回 false。

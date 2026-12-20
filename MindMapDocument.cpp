@@ -271,6 +271,21 @@ bool MindMapDocument::setCurrentCanvasId(const QString& id) {
     return true;
 }
 
+QString MindMapDocument::appendCanvas(const QString& baseName) {
+    QString base = baseName.trimmed();
+    if (base.isEmpty()) base = kDefaultCanvasName;
+
+    CanvasData canvas;
+    canvas.id = newCanvasId();
+    canvas.name = nextCanvasName(base);
+    canvas.root = MindMapIO::createEmptyRootJson();
+
+    m_canvases.append(canvas);
+    m_currentCanvasId = canvas.id;
+    m_dirty = true;
+    return canvas.id;
+}
+
 QString MindMapDocument::addCanvas(const QString& baseName) {
     QString base = baseName.trimmed();
     if (base.isEmpty()) base = kDefaultCanvasName;
@@ -323,6 +338,17 @@ bool MindMapDocument::removeCanvas(const QString& id) {
         const int nextIndex = index > 0 ? index - 1 : 0;
         m_currentCanvasId = m_canvases.at(nextIndex).id;
     }
+    m_dirty = true;
+    return true;
+}
+
+bool MindMapDocument::moveCanvas(const QString& id, int targetIndex) {
+    const int sourceIndex = indexOf(id);
+    if (sourceIndex < 0 || targetIndex < 0 || targetIndex >= m_canvases.size()) return false;
+    if (sourceIndex == targetIndex) return true;
+
+    const CanvasData moved = m_canvases.takeAt(sourceIndex);
+    m_canvases.insert(targetIndex, moved);
     m_dirty = true;
     return true;
 }
