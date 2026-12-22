@@ -141,25 +141,6 @@ private:
     QVector<SummaryPrune> m_prunes;
 };
 
-// 展开/折叠节点
-class MultiMoveCommand : public QUndoCommand {
-public:
-    MultiMoveCommand(const QVector<MindMapNode*>& nodes,
-                     const QVector<QPointF>& oldPositions,
-                     const QVector<QPointF>& newPositions,
-                     QGraphicsScene* scene);
-    void undo() override;
-    void redo() override;
-
-private:
-    void applyPositions(const QVector<QPointF>& positions);
-
-    QVector<MindMapNode*> m_nodes;
-    QVector<QPointF> m_oldPositions;
-    QVector<QPointF> m_newPositions;
-    QGraphicsScene* m_scene;
-};
-
 class ToggleExpandCommand : public QUndoCommand {
 public:
     ToggleExpandCommand(MindMapNode* node, bool expanded);

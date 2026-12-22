@@ -99,6 +99,8 @@ endif()
 # 【修复】添加 WIN32，避免启动时弹出 cmd 黑框
 add_executable(leap WIN32
     main.cpp
+    CrashLog.cpp
+    CrashLog.h
     MainWindow.cpp
     MainWindow.h
     NewUserGuide.cpp
@@ -194,6 +196,10 @@ if(BUILD_TESTING)
     # QNetworkAccessManager，漏掉 Qt6::Network 会直接链接失败。
     # ManifestSignature.cpp 用 CNG 验签，因此还要 bcrypt。
     set(LEAP_MAIN_TEST_LINK_LIBS Qt6::Core Qt6::Widgets Qt6::Svg Qt6::Network QWindowKit::Widgets)
+    if(WIN32)
+        # 复用 leap SOURCES 的测试目标也会链接 CrashLog.cpp 的 DbgHelp 调用。
+        list(APPEND LEAP_MAIN_TEST_LINK_LIBS dbghelp)
+    endif()
 
     # Exercise real node/document/image mutations and file round trips.
     get_target_property(LEAP_CACHE_TEST_SOURCES leap SOURCES)
@@ -491,7 +497,7 @@ endif()
 
 # 【新增】Windows 下链接 dwmapi 库（用于深色模式标题栏）
 if(WIN32)
-    target_link_libraries(leap dwmapi)
+    target_link_libraries(leap dwmapi dbghelp)
     # update/ManifestSignature.cpp 用 Windows CNG（BCrypt）做 RSA-3072 验签，
     # 不为这一个功能引第三方加密库。
     target_link_libraries(leap bcrypt)

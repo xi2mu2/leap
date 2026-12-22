@@ -32,6 +32,28 @@ static QVector<MindMapNode*> findSelectedNodes(QGraphicsScene* scene) {
     return nodes;
 }
 
+// 把场景里除 keep 之外的所有节点一律取消选中。
+// 撤销/重做必须走这里，不能只「把 target 设成选中」：那样用户在撤销之后
+// 改选了别的节点（再按重做）时，旧选中会和新选中并存，界面出现两个高亮，
+// 后续选中/删除/坍塌等操作就会作用到意料之外的节点集合上。
+static void clearSelectionExcept(QGraphicsScene* scene, MindMapNode* keep) {
+    if (!scene) return;
+    for (auto* item : scene->items()) {
+        if (auto* node = dynamic_cast<MindMapNode*>(item)) {
+            if (node != keep && node->isNodeSelected()) node->setNodeSelected(false);
+        }
+    }
+}
+
+// 只让 target 一个节点处于选中态（target 必须真的挂在这个场景里）；
+// target 为空或已不在场景中时就是只清空选中。
+static void selectOnly(QGraphicsScene* scene, MindMapNode* target) {
+    if (!scene) return;
+    const bool usable = target && MindMapNode::isLive(target) && target->scene() == scene;
+    clearSelectionExcept(scene, usable ? target : nullptr);
+    if (usable) target->setNodeSelected(true);
+}
+
 void relayout(MindMapNode* root) {
     if (!root) return;
     // 结构性重排会把根节点放回规范原点，画面会整体位移。凡是命令触发的
@@ -51,8 +73,20 @@ void relayout(MindMapNode* root) {
     root->updateAllEdges();
 }
 
+// 子树离开场景时必须同时清掉整棵子树的选中标记。
+// 否则被撤销/删除的子树里原本选中的后代仍保留 m_isSelected=true：
+// 它们离开场景时看不见、selectedNodes() 也不统计，但一旦重做/撤销把子树挂回，
+// 这些后代就会「自己亮起来」，与主节点同时选中，之后撤销/删除会误伤这些节点。
+static void clearSubtreeSelection(MindMapNode* node) {
+    if (!node) return;
+    node->setNodeSelected(false);
+    for (auto* child : node->childNodes()) clearSubtreeSelection(child);
+    for (auto* summary : node->summaryNodes()) clearSubtreeSelection(summary);
+}
+
 void detachSubtree(MindMapNode* node, QGraphicsScene* scene) {
     if (!node) return;
+    clearSubtreeSelection(node);
     node->clearEdges();
     if (scene && node->scene()) scene->removeItem(node);
     for (auto* child : node->childNodes()) {
@@ -195,8 +229,13 @@ void AddSiblingCommand::undo() {
     if (!m_newNode || !m_parent) return;
     m_parent->removeChild(m_newNode);
     detachSubtree(m_newNode, m_scene);
+    // 先清空再恢复旧选中：撤销时可能已经改选了别的节点，
+    // 只设 m_prevSelected 会让两个节点同时高亮。
+    // m_prevSelected 可能已经在别的命令里被删掉（悬空），必须先查存活。
+    if (m_prevSelected && !MindMapNode::isLive(m_prevSelected)) m_prevSelected = nullptr;
+    clearSelectionExcept(m_scene, m_prevSelected);
     if (m_prevSelected) m_prevSelected->setNodeSelected(true);
-    else m_newNode->setNodeSelected(false);
+    m_newNode->setNodeSelected(false);
     relayout(m_parent->getRoot());
     m_ownsNode = true;
     triggerSceneExpand(m_parent);
@@ -206,8 +245,7 @@ void AddSiblingCommand::redo() {
     if (!m_newNode || !m_parent) return;
     m_parent->insertChild(m_index, m_newNode);
     attachSubtree(m_newNode, m_scene);
-    if (m_prevSelected) m_prevSelected->setNodeSelected(false);
-    m_newNode->setNodeSelected(true);
+    selectOnly(m_scene, m_newNode);
     relayout(m_parent->getRoot());
     m_ownsNode = false;
     triggerSceneExpand(m_newNode);
@@ -237,8 +275,13 @@ void AddChildCommand::undo() {
     if (!m_newNode || !m_parent) return;
     m_parent->removeChild(m_newNode);
     detachSubtree(m_newNode, m_scene);
+    // 先清空再恢复旧选中：撤销时可能已经改选了别的节点，
+    // 只设 m_prevSelected 会让两个节点同时高亮。
+    // m_prevSelected 可能已经在别的命令里被删掉（悬空），必须先查存活。
+    if (m_prevSelected && !MindMapNode::isLive(m_prevSelected)) m_prevSelected = nullptr;
+    clearSelectionExcept(m_scene, m_prevSelected);
     if (m_prevSelected) m_prevSelected->setNodeSelected(true);
-    else m_newNode->setNodeSelected(false);
+    m_newNode->setNodeSelected(false);
     relayout(m_parent->getRoot());
     m_ownsNode = true;
     triggerSceneExpand(m_parent);
@@ -248,8 +291,7 @@ void AddChildCommand::redo() {
     if (!m_newNode || !m_parent) return;
     m_parent->addChild(m_newNode);
     attachSubtree(m_newNode, m_scene);
-    if (m_prevSelected) m_prevSelected->setNodeSelected(false);
-    m_newNode->setNodeSelected(true);
+    selectOnly(m_scene, m_newNode);
     relayout(m_parent->getRoot());
     m_ownsNode = false;
     triggerSceneExpand(m_newNode);
@@ -333,7 +375,7 @@ void RemoveNodeCommand::undo() {
         restoreRelationshipPrunes(m_relPrunes);
     }
     if (m_newSelected) m_newSelected->setNodeSelected(false);
-    m_node->setNodeSelected(true);
+    selectOnly(m_scene, m_node);
     relayout(m_node->getRoot());
     triggerSceneExpand(m_node);
 }
@@ -356,7 +398,7 @@ void RemoveNodeCommand::redo() {
     }
     detachSubtree(m_node, m_scene);
     m_node->setNodeSelected(false);
-    if (m_newSelected) m_newSelected->setNodeSelected(true);
+    selectOnly(m_scene, m_newSelected);
     if (m_parent) relayout(m_parent->getRoot());
     else if (m_newSelected) relayout(m_newSelected->getRoot());
     triggerSceneExpand(m_newSelected ? m_newSelected : m_parent);
@@ -511,45 +553,6 @@ void MultiReparentCommand::redo() {
     applySummaryPrunes(m_prunes);
     MindMapNode* root = m_newParent->getRoot();
     relayout(root);
-    if (m_scene) m_scene->update();
-}
-
-MultiMoveCommand::MultiMoveCommand(const QVector<MindMapNode*>& nodes,
-                                   const QVector<QPointF>& oldPositions,
-                                   const QVector<QPointF>& newPositions,
-                                   QGraphicsScene* scene)
-    : m_nodes(nodes),
-      m_oldPositions(oldPositions),
-      m_newPositions(newPositions),
-      m_scene(scene) {
-    setText(QStringLiteral("移动多个节点"));
-}
-
-void MultiMoveCommand::undo() {
-    applyPositions(m_oldPositions);
-}
-
-void MultiMoveCommand::redo() {
-    applyPositions(m_newPositions);
-}
-
-void MultiMoveCommand::applyPositions(const QVector<QPointF>& positions) {
-    const int count = qMin(m_nodes.size(), positions.size());
-    QVector<MindMapNode*> rootsToUpdate;
-    for (int i = 0; i < count; ++i) {
-        MindMapNode* node = m_nodes.at(i);
-        if (!node) continue;
-        node->setPos(positions.at(i));
-        MindMapNode* root = node->getRoot();
-        if (root && !rootsToUpdate.contains(root)) {
-            rootsToUpdate.append(root);
-        }
-    }
-
-    for (MindMapNode* root : rootsToUpdate) {
-        root->clearEdges();
-        root->updateAllEdges();
-    }
     if (m_scene) m_scene->update();
 }
 
@@ -1284,15 +1287,7 @@ void ReplaceDocumentCommand::undo() {
 // 选中了多个兄弟节点（那正是 canCreateSummary() 允许的情况），若保留其中任何一个，
 // 建完概要后 selectedNodeCount() 就 > 1，视图 keyPressEvent 会走多选分支把 Space
 // 吞掉，新建的概要节点就按 F2/Space 都进不了编辑。
-static void selectOnly(QGraphicsScene* scene, MindMapNode* target) {
-    if (!scene) return;
-    for (auto* item : scene->items()) {
-        if (auto* node = dynamic_cast<MindMapNode*>(item)) {
-            if (node != target && node->isNodeSelected()) node->setNodeSelected(false);
-        }
-    }
-    if (target) target->setNodeSelected(true);
-}
+// （实现已上移到文件开头，供各撤销/重做路径共用。）
 
 AddSummaryCommand::AddSummaryCommand(MindMapNode* parent, int firstIndex, int lastIndex,
                                      QGraphicsScene* scene)
@@ -1338,7 +1333,9 @@ void AddSummaryCommand::undo() {
     m_summary->detachSummaryItem();
     detachSubtree(m_summary, m_scene);
     m_summary->setNodeSelected(false);
-    // 还原创建概要前的多选状态（当初被概要的那几个兄弟节点）。
+    // 先清空当前选中（用户可能已在撤销前改选了别的节点），
+    // 再还原创建概要前的多选状态（当初被概要的那几个兄弟节点）。
+    clearSelectionExcept(m_scene, nullptr);
     for (MindMapNode* prev : m_prevSelectedNodes) {
         if (prev && MindMapNode::isLive(prev) && prev->scene()) prev->setNodeSelected(true);
     }
@@ -1438,6 +1435,9 @@ void RemoveSummaryCommand::redo() {
     // 否则删掉概要节点后它的前驱连线还留在画面上。
     m_summary->detachSummaryItem();
     detachSubtree(m_summary, m_scene);
+    // 先清空当前选中再恢复父节点：删除概要前用户可能已经改选了别的节点，
+    // 若只把父节点设成选中，两者会同时高亮。
+    clearSelectionExcept(m_scene, m_prevSelected);
     if (m_prevSelected) m_prevSelected->setNodeSelected(true);
     relayout(m_parent->getRoot());
     m_ownsNode = true;

@@ -395,6 +395,11 @@ private:
 
     MindMapHoverTracker* m_hoverOwner = nullptr;
     void layoutTreeRecursive(qreal x, qreal y);
+    // 计算一组子节点的块高、每个边界附加的纵向留白（概要子树超出覆盖区间时），
+    // 以及不含节点自身高度下限的纯内容高度。calcRequiredHeight() 和
+    // layoutTreeRecursive() 共用同一份结果，保证“量高度”和“摆位置”一致。
+    void computeChildFlow(QVector<qreal>& childHeights, QVector<qreal>& gaps,
+                          qreal& contentHeight) const;
 
     NodeRole m_role = NodeRole::Topic;
     // 覆盖区间两端。优先用指针，失效时回退到建库时记下的兄弟下标。

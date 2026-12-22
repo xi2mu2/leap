@@ -2,10 +2,12 @@
 #include "../MindMapBlock.h"
 #include "../MindMapInteractionSettings.h"
 #include "../MindMapView.h"
+#include "../MainWindow.h"
 #include <QAction>
 #include <QApplication>
 #include <QContextMenuEvent>
 #include <QMenu>
+#include <QShortcut>
 #include <QMouseEvent>
 #include <QSettings>
 #include <QTimer>
@@ -567,6 +569,197 @@ static int contextMenuCommitsEditingNodeAndDropsPreedit() {
     return 0;
 }
 
+// 方向键只做单选节点的导航；多选或无选中时按方向键必须完全没有效果
+// （既不能移动节点位置，也不能把视口滚走）。
+static int arrowKeysOnlyNavigateSingleSelection() {
+    MindMapNode::setUndoStack(nullptr);
+
+    QGraphicsScene scene;
+    MindMapView view(&scene);
+    view.resize(800, 600);
+    auto* root = new MindMapNode(QStringLiteral("root"));
+    scene.addItem(root);
+    auto* a = new MindMapNode(QStringLiteral("a"));
+    auto* b = new MindMapNode(QStringLiteral("b"));
+    auto* c = new MindMapNode(QStringLiteral("c"));
+    root->addChild(a);
+    root->addChild(b);
+    root->addChild(c);
+    scene.addItem(a);
+    scene.addItem(b);
+    scene.addItem(c);
+    root->layoutTree(0, 0);
+    root->adjustLayout();
+    view.setSceneRect(scene.itemsBoundingRect().adjusted(-200, -200, 200, 200));
+    view.show();
+    QApplication::processEvents();
+
+    auto sendKey = [&view](int key, Qt::KeyboardModifiers mods = Qt::NoModifier) {
+        QKeyEvent event(QEvent::KeyPress, key, mods);
+        QApplication::sendEvent(&view, &event);
+        QApplication::processEvents();
+    };
+
+    // 单选：上下方向键按兄弟顺序导航，位置不变。
+    a->setNodeSelected(true);
+    const QPointF aPos = a->pos();
+    const QPointF bPos = b->pos();
+    sendKey(Qt::Key_Down);
+    CHECK(b->isNodeSelected());
+    CHECK(!a->isNodeSelected());
+    CHECK(a->pos() == aPos);
+    CHECK(b->pos() == bPos);
+
+    // 多选（两个兄弟 + 甚至带父节点）：方向键既不改选中，也不挪位置。
+    a->setNodeSelected(true);
+    CHECK(view.selectedNodeCount() == 2);
+    const QPointF aBefore = a->pos();
+    const QPointF bBefore = b->pos();
+    sendKey(Qt::Key_Left);
+    sendKey(Qt::Key_Right);
+    sendKey(Qt::Key_Up);
+    sendKey(Qt::Key_Down);
+    sendKey(Qt::Key_Left, Qt::ShiftModifier);
+    CHECK(a->isNodeSelected());
+    CHECK(b->isNodeSelected());
+    CHECK(!c->isNodeSelected());
+    CHECK(a->pos() == aBefore);
+    CHECK(b->pos() == bBefore);
+
+    // 多选并且当前有子节点被选中时，也不能落进单选导航分支。
+    view.clearNodeSelection();
+    CHECK(view.selectedNodeCount() == 0);
+    const QPointF cBefore = c->pos();
+    sendKey(Qt::Key_Left);
+    CHECK(c->pos() == cBefore);
+    CHECK(view.selectedNodeCount() == 0);
+
+    // 单选恢复：左右方向键回到「父 / 第一个子」的导航语义。
+    view.clearNodeSelection();
+    b->setNodeSelected(true);
+    sendKey(Qt::Key_Left);
+    CHECK(root->isNodeSelected());
+    CHECK(!b->isNodeSelected());
+    sendKey(Qt::Key_Right);
+    CHECK(a->isNodeSelected());
+    CHECK(!root->isNodeSelected());
+    CHECK(a->pos() == aPos);
+    return 0;
+}
+
+// 全局快捷键：概要(Ctrl+Shift+S)、连线(Ctrl+Shift+L)、缩放(Ctrl+= / - / 0)、
+// 设置(Ctrl+,)、帮助(F1)。直接检查 QShortcut 的按键序列，并通过激活信号验证
+// 它们确实连到了对应的工具栏处理路径（概要/连线/缩放）。
+static int globalShortcutBindings() {
+    // 隔离 QSettings：MainWindow 构造时会读 eulaAccepted、主题、小地图等设置。
+    const QString oldOrg = QCoreApplication::organizationName();
+    const QString oldApp = QCoreApplication::applicationName();
+    const QSettings::Format oldFormat = QSettings::defaultFormat();
+    QTemporaryDir dir;
+    CHECK(dir.isValid());
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, dir.path());
+    QCoreApplication::setOrganizationName(QStringLiteral("leap-shortcut-test"));
+    QCoreApplication::setApplicationName(QStringLiteral("shortcut-test"));
+    {
+        QSettings eula(QStringLiteral("刘羽林"), QStringLiteral("leap"));
+        eula.setValue(QStringLiteral("eulaAccepted"), true);
+        eula.sync();
+    }
+
+    MindMapNode::setUndoStack(nullptr);
+    {
+        MainWindow window;
+        window.resize(900, 700);
+        MindMapView* view = window.findChild<MindMapView*>();
+        CHECK(view != nullptr);
+
+        auto shortcut = [&window](const char* name) -> QShortcut* {
+            return window.findChild<QShortcut*>(QString::fromLatin1(name));
+        };
+        QShortcut* addSummaryShortcut = shortcut("shortcutAddSummary");
+        QShortcut* addLinkShortcut = shortcut("shortcutAddLink");
+        QShortcut* zoomInShortcut = shortcut("shortcutZoomIn");
+        QShortcut* zoomOutShortcut = shortcut("shortcutZoomOut");
+        QShortcut* fitToWindowShortcut = shortcut("shortcutFitToWindow");
+        QShortcut* settingsShortcut = shortcut("shortcutSettings");
+        QShortcut* helpShortcut = shortcut("shortcutHelp");
+        CHECK(addSummaryShortcut && addLinkShortcut && zoomInShortcut && zoomOutShortcut
+              && fitToWindowShortcut && settingsShortcut && helpShortcut);
+
+        CHECK(addSummaryShortcut->key() == QKeySequence(QStringLiteral("Ctrl+Shift+S")));
+        CHECK(addLinkShortcut->key() == QKeySequence(QStringLiteral("Ctrl+Shift+L")));
+        CHECK(zoomInShortcut->key() == QKeySequence(QStringLiteral("Ctrl+=")));
+        CHECK(zoomOutShortcut->key() == QKeySequence(QStringLiteral("Ctrl+-")));
+        CHECK(fitToWindowShortcut->key() == QKeySequence(QStringLiteral("Ctrl+0")));
+        CHECK(settingsShortcut->key() == QKeySequence(QStringLiteral("Ctrl+,")));
+        CHECK(helpShortcut->key() == QKeySequence(QStringLiteral("F1")));
+
+        QGraphicsScene* scene = view->scene();
+        CHECK(scene != nullptr);
+        MindMapNode* root = nullptr;
+        for (auto* item : scene->items()) {
+            if (auto* node = dynamic_cast<MindMapNode*>(item)) {
+                if (!node->parentNode()) { root = node; break; }
+            }
+        }
+        CHECK(root != nullptr);
+        CHECK(root->childNodes().size() >= 2);
+        MindMapNode* first = root->childNodes().at(0);
+        MindMapNode* second = root->childNodes().at(1);
+        QApplication::processEvents();
+
+        // 连线：选中两个节点直接建连线。
+        view->clearNodeSelection();
+        first->setNodeSelected(true);
+        second->setNodeSelected(true);
+        CHECK(view->selectedNodeCount() == 2);
+        QMetaObject::invokeMethod(shortcut("shortcutAddLink"), "activated");
+        QApplication::processEvents();
+        CHECK(root->relationshipItems().size() == 1);
+
+        // 连线：单选时进入连线模式，再按一次取消。
+        view->clearNodeSelection();
+        root->setNodeSelected(true);
+        QMetaObject::invokeMethod(shortcut("shortcutAddLink"), "activated");
+        QApplication::processEvents();
+        CHECK(view->isInLinkMode());
+        QMetaObject::invokeMethod(shortcut("shortcutAddLink"), "activated");
+        QApplication::processEvents();
+        CHECK(!view->isInLinkMode());
+
+        // 概要：选中两个兄弟节点后按快捷键创建概要。
+        view->clearNodeSelection();
+        first->setNodeSelected(true);
+        second->setNodeSelected(true);
+        CHECK(view->selectedNodeCount() == 2);
+        QMetaObject::invokeMethod(shortcut("shortcutAddSummary"), "activated");
+        QApplication::processEvents();
+        CHECK(root->summaryNodes().size() == 1);
+
+        // 缩放：+10% / -10%，再适应窗口。
+        view->setZoomPercent(100);
+        QMetaObject::invokeMethod(shortcut("shortcutZoomIn"), "activated");
+        QApplication::processEvents();
+        CHECK(view->zoomPercent() == 110);
+        QMetaObject::invokeMethod(shortcut("shortcutZoomOut"), "activated");
+        QApplication::processEvents();
+        CHECK(view->zoomPercent() == 100);
+        view->setZoomPercent(400);
+        CHECK(view->zoomPercent() == 400);
+        QMetaObject::invokeMethod(fitToWindowShortcut, "activated");
+        QApplication::processEvents();
+        CHECK(view->zoomPercent() < 400);
+        CHECK(view->zoomPercent() >= 20);
+        CHECK(view->zoomPercent() <= 400);
+    }
+    MindMapNode::setUndoStack(nullptr);
+    QCoreApplication::setOrganizationName(oldOrg);
+    QCoreApplication::setApplicationName(oldApp);
+    QSettings::setDefaultFormat(oldFormat);
+    return 0;
+}
+
 int main(int argc, char** argv) {
     QApplication app(argc, argv);
 
@@ -582,6 +775,8 @@ int main(int argc, char** argv) {
     if (clickToEditTrigger() != 0) return 1;
     if (nodeContextMenuForIdleAndRoot() != 0) return 1;
     if (contextMenuCommitsEditingNodeAndDropsPreedit() != 0) return 1;
+    if (arrowKeysOnlyNavigateSingleSelection() != 0) return 1;
+    if (globalShortcutBindings() != 0) return 1;
 
     qInfo() << "MindMapLayoutStabilityTest passed";
     return 0;

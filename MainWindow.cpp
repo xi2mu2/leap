@@ -381,6 +381,49 @@ MainWindow::MainWindow(QWidget* parent)
     m_arrangeShortcut = new QShortcut(QKeySequence("Ctrl+Shift+A"), this);
     connect(m_arrangeShortcut, &QShortcut::activated, this, &MainWindow::onArrange);
 
+    // 概要 / 连线快捷键：走与工具栏按钮相同的处理函数，单选/多选规则一致。
+    m_addSummaryShortcut = new QShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+S")), this);
+    m_addSummaryShortcut->setObjectName(QStringLiteral("shortcutAddSummary"));
+    connect(m_addSummaryShortcut, &QShortcut::activated, this, &MainWindow::onAddSummary);
+
+    m_addLinkShortcut = new QShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+L")), this);
+    m_addLinkShortcut->setObjectName(QStringLiteral("shortcutAddLink"));
+    connect(m_addLinkShortcut, &QShortcut::activated, this, &MainWindow::onAddLink);
+
+    // 缩放快捷键：与状态栏按钮同样的 10% 步长；Ctrl+0 适应窗口。
+    m_zoomInShortcut = new QShortcut(QKeySequence(Qt::CTRL | Qt::Key_Equal), this);
+    m_zoomInShortcut->setObjectName(QStringLiteral("shortcutZoomIn"));
+    connect(m_zoomInShortcut, &QShortcut::activated, this, [this]() {
+        if (!m_view) return;
+        m_view->setZoomPercent(m_view->zoomPercent() + 10);
+        m_view->setFocus();
+    });
+
+    m_zoomOutShortcut = new QShortcut(QKeySequence(Qt::CTRL | Qt::Key_Minus), this);
+    m_zoomOutShortcut->setObjectName(QStringLiteral("shortcutZoomOut"));
+    connect(m_zoomOutShortcut, &QShortcut::activated, this, [this]() {
+        if (!m_view) return;
+        m_view->setZoomPercent(m_view->zoomPercent() - 10);
+        m_view->setFocus();
+    });
+
+    m_fitToWindowShortcut = new QShortcut(QKeySequence(Qt::CTRL | Qt::Key_0), this);
+    m_fitToWindowShortcut->setObjectName(QStringLiteral("shortcutFitToWindow"));
+    connect(m_fitToWindowShortcut, &QShortcut::activated, this, [this]() {
+        if (!m_view) return;
+        m_view->fitToWindow();
+        m_view->setFocus();
+    });
+
+    // 设置 / 帮助：与工具栏右侧按钮一致。
+    m_settingsShortcut = new QShortcut(QKeySequence(Qt::CTRL | Qt::Key_Comma), this);
+    m_settingsShortcut->setObjectName(QStringLiteral("shortcutSettings"));
+    connect(m_settingsShortcut, &QShortcut::activated, this, &MainWindow::onSettings);
+
+    m_helpShortcut = new QShortcut(QKeySequence(Qt::Key_F1), this);
+    m_helpShortcut->setObjectName(QStringLiteral("shortcutHelp"));
+    connect(m_helpShortcut, &QShortcut::activated, this, &MainWindow::onHelp);
+
     updateZoomLabel();
     // 主题以 themeMode 为准（light / dark / system）；没有该键时回退旧的 darkTheme 布尔。
     QSettings startupSettings;
@@ -548,8 +591,8 @@ void MainWindow::setupToolbar() {
     m_addLinkBtn = new IconTextButton(QStringLiteral("link"), QStringLiteral("连线"));
     m_addSiblingBtn->setToolTip(QStringLiteral("添加同级节点 (Enter)"));
     m_addChildBtn->setToolTip(QStringLiteral("添加子节点 (Tab)"));
-    m_addSummaryBtn->setToolTip(QStringLiteral("为选中的多个节点添加概要"));
-    m_addLinkBtn->setToolTip(QStringLiteral("选中一个节点后点击进入连线模式；选中两个节点直接建立双向连线"));
+    m_addSummaryBtn->setToolTip(QStringLiteral("为选中的多个节点添加概要 (Ctrl+Shift+S)"));
+    m_addLinkBtn->setToolTip(QStringLiteral("选中一个节点后点击进入连线模式；选中两个节点直接建立双向连线 (Ctrl+Shift+L)"));
     connect(m_addSiblingBtn, &QToolButton::clicked, this, &MainWindow::onAddSibling);
     connect(m_addChildBtn, &QToolButton::clicked, this, &MainWindow::onAddChild);
     connect(m_addSummaryBtn, &QToolButton::clicked, this, &MainWindow::onAddSummary);
@@ -575,12 +618,12 @@ void MainWindow::setupToolbar() {
 
     IconTextButton* helpBtn = new IconTextButton(QStringLiteral("help"), QStringLiteral("帮助"));
     helpBtn->setIconOnly(true);
-    helpBtn->setToolTip(QStringLiteral("帮助与关于"));
+    helpBtn->setToolTip(QStringLiteral("帮助与关于 (F1)"));
     connect(helpBtn, &QToolButton::clicked, this, &MainWindow::onHelp);
 
     auto* settingsBtn = new IconTextButton(QStringLiteral("settings"), QStringLiteral("设置"));
     settingsBtn->setIconOnly(true);
-    settingsBtn->setToolTip(QStringLiteral("打开设置"));
+    settingsBtn->setToolTip(QStringLiteral("打开设置 (Ctrl+,)"));
     connect(settingsBtn, &QToolButton::clicked, this, &MainWindow::onSettings);
 
     m_toolbarLayout->addWidget(m_pluginToggleBtn);
@@ -652,7 +695,7 @@ void MainWindow::setupStatusBar() {
     m_zoomOutBtn = new QToolButton(m_statusBar);
     m_zoomOutBtn->setObjectName(QStringLiteral("statusZoom"));
     m_zoomOutBtn->setText(QStringLiteral("−"));
-    m_zoomOutBtn->setToolTip(QStringLiteral("缩小"));
+    m_zoomOutBtn->setToolTip(QStringLiteral("缩小 (Ctrl+-)"));
     m_zoomOutBtn->setFixedSize(24, 24);
     layout->addWidget(m_zoomOutBtn);
 
@@ -660,12 +703,13 @@ void MainWindow::setupStatusBar() {
     m_zoomLabel->setObjectName(QStringLiteral("zoomValue"));
     m_zoomLabel->setAlignment(Qt::AlignCenter);
     m_zoomLabel->setMinimumWidth(40);
+    m_zoomLabel->setToolTip(QStringLiteral("适应窗口 (Ctrl+0)"));
     layout->addWidget(m_zoomLabel);
 
     m_zoomInBtn = new QToolButton(m_statusBar);
     m_zoomInBtn->setObjectName(QStringLiteral("statusZoom"));
     m_zoomInBtn->setText(QStringLiteral("+"));
-    m_zoomInBtn->setToolTip(QStringLiteral("放大"));
+    m_zoomInBtn->setToolTip(QStringLiteral("放大 (Ctrl+=)"));
     m_zoomInBtn->setFixedSize(24, 24);
     layout->addWidget(m_zoomInBtn);
 
@@ -2770,6 +2814,11 @@ void MainWindow::onHelp() {
         "<b>Tab</b> - 添加子节点 / 退出编辑<br>"
         "<b>Shift+Enter</b> - 换行<br>"
         "<b>Delete / Backspace</b> - 删除节点<br>"
+        "<b>Ctrl+Shift+S</b> - 添加概要<br>"
+        "<b>Ctrl+Shift+L</b> - 添加连线<br>"
+        "<b>Ctrl+= / Ctrl+- / Ctrl+0</b> - 放大 / 缩小 / 适应窗口<br>"
+        "<b>Ctrl+,</b> - 打开设置<br>"
+        "<b>F1</b> - 帮助<br>"
         "<b>Ctrl+S</b> - 保存 <br>"), &dialog);
     helpText->setWordWrap(true);
     layout->addWidget(helpText);

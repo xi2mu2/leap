@@ -7,6 +7,7 @@
 #include "MainWindow.h"
 #include "StartupDialog.h"
 #include "LeapVersion.h"
+#include "CrashLog.h"
 
 int main(int argc, char *argv[]) {
     // 【关键】在 QApplication 构造前保存原始命令行参数，
@@ -21,11 +22,17 @@ int main(int argc, char *argv[]) {
     // 是否真正使用无边框窗口由设置项 framelessWindow 在启动时决定。
     QCoreApplication::setAttribute(Qt::AA_DontCreateNativeWidgetSiblings);
 
-    QApplication app(argc, argv);
     // 统一 QSettings 命名空间，确保新手指引完成标记与应用其他设置
     // 保存在同一位置，并在不同启动路径间保持一致。
+    // 必须在 LeapCrashLog::install() 之前设置：日志目录按组织名/应用名定位。
     QCoreApplication::setOrganizationName(QStringLiteral("刘羽林"));
     QCoreApplication::setApplicationName(QStringLiteral("leap"));
+
+    // 崩溃/闪退现场尽早落盘：在 QApplication 构造前就装好异常过滤器与消息处理器，
+    // 这样启动阶段（含文档加载）的崩溃也能记录。
+    LeapCrashLog::install();
+
+    QApplication app(argc, argv);
     // 版本号来自 VERSION -> Version.h，不在这里硬编码
     QCoreApplication::setApplicationVersion(QStringLiteral(LEAP_VERSION_STRING));
 

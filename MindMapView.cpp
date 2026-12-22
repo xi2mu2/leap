@@ -497,6 +497,8 @@ void MindMapView::endInteractionForCanvasSwitch() {
 
 void MindMapView::forgetNode(MindMapNode* node) {
     if (!node) return;
+    // 节点即将析构：悬停查询缓存里可能还存着指向它的裸指针，立刻整体作废。
+    invalidateHoverQueryCache();
     // 该节点已进入析构流程：凡是本视图为它保留的交互态都要就地作废，
     // 否则后续的 mouseMove / mouseRelease / undo 会继续解引用它。
     if (m_summaryBoundaryNode == node) {
@@ -546,6 +548,7 @@ void MindMapView::forgetNode(MindMapNode* node) {
 
 void MindMapView::forgetSummaryItem(MindMapSummaryItem* item) {
     if (!item) return;
+    invalidateHoverQueryCache();
     if (m_hoveredCoverItem == item) {
         m_hoveredCoverItem = nullptr;
     }
@@ -553,6 +556,7 @@ void MindMapView::forgetSummaryItem(MindMapSummaryItem* item) {
 
 void MindMapView::forgetRelationshipItem(MindMapRelationshipItem* item) {
     if (!item) return;
+    invalidateHoverQueryCache();
     // 该连线已进入析构流程：把它从视图的选中/标签拖动等交互态里摘掉，
     // 否则后续的 mouseMove / keyPress 会继续解引用已释放内存。
     if (m_selectedRelationship == item) {
@@ -2421,6 +2425,12 @@ void MindMapView::mouseDoubleClickEvent(QMouseEvent* event) {
 void MindMapView::mouseMoveEvent(QMouseEvent* event) {
     frameLog().noteInput();
     PerformanceMetrics::ScopedTimer timer(PerformanceMetrics::Stage::MouseMove);
+    // 每次鼠标移动都从场景重新取一次候选集：缓存里存的是 QGraphicsItem* 裸指针，
+    // 而撤销/重排会在两次鼠标事件之间同步析构并重建连线、作用框等图元。
+    // QGraphicsScene::changed 是延迟投递的，靠 m_hoverQueryCacheDirty 可能在投递前
+    // 就进入本函数，此时对已释放的缓存项做 dynamic_cast 会直接崩在 libstdc++ 里。
+    // 本函数内部多次查询仍会复用这一次刷新出来的结果。
+    invalidateHoverQueryCache();
     // 【新增】处理节点宽度拖拽
     // 【修改】拖拽调整文本块宽度
     // 【新增】处理节点宽度拖拽
@@ -3253,30 +3263,9 @@ void MindMapView::keyPressEvent(QKeyEvent* event) {
             event->accept();
             return;
         }
+        // 多选时方向键不做任何事：既不移动节点，也不触发节点导航。
         if (event->key() == Qt::Key_Left || event->key() == Qt::Key_Right ||
             event->key() == Qt::Key_Up || event->key() == Qt::Key_Down) {
-            const qreal step = (event->modifiers() & Qt::ShiftModifier) ? 24.0 : 8.0;
-            QPointF delta;
-            if (event->key() == Qt::Key_Left) delta.setX(-step);
-            if (event->key() == Qt::Key_Right) delta.setX(step);
-            if (event->key() == Qt::Key_Up) delta.setY(-step);
-            if (event->key() == Qt::Key_Down) delta.setY(step);
-
-            QVector<MindMapNode*> nodes = selectedNodes();
-            QVector<QPointF> oldPositions;
-            QVector<QPointF> newPositions;
-            for (MindMapNode* node : nodes) {
-                oldPositions.append(node->pos());
-                newPositions.append(node->pos() + delta);
-            }
-            if (MindMapNode::s_undoStack && scene()) {
-                MindMapNode::s_undoStack->push(new MultiMoveCommand(nodes, oldPositions, newPositions, scene()));
-            } else {
-                for (int i = 0; i < nodes.size(); ++i) {
-                    nodes[i]->setPos(newPositions[i]);
-                }
-                if (scene()) scene()->update();
-            }
             event->accept();
             return;
         }
@@ -3291,6 +3280,13 @@ void MindMapView::keyPressEvent(QKeyEvent* event) {
     if (s_navKeys.contains(event->key())) {
         auto* editingNode = MindMapNode::findEditingNode(scene());
         if (!editingNode) {
+            const bool isArrowKey = event->key() == Qt::Key_Left || event->key() == Qt::Key_Right
+                || event->key() == Qt::Key_Up || event->key() == Qt::Key_Down;
+            // 只有单选时方向键才是节点导航；无选中时同样吞掉，避免退化成滚动视口。
+            if (isArrowKey && selectedNodeCount() != 1) {
+                event->accept();
+                return;
+            }
             for (auto* item : scene()->items()) {
                 if (auto* node = dynamic_cast<MindMapNode*>(item)) {
                     if (node->isNodeSelected() && !node->isEditing()) {

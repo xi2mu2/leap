@@ -354,6 +354,11 @@ static void topicVerticalExtent(MindMapNode* node, qreal* top, qreal* bottom) {
         for (auto* child : node->childNodes()) {
             topicVerticalExtent(child, top, bottom);
         }
+        // 节点自己的概要子树也在它的纵向范围内：外层概要（或上层节点的
+        // 概要）要把这些子树一起框住，否则作用框会切掉内层概要子树。
+        for (auto* summary : node->summaryNodes()) {
+            if (summary) topicVerticalExtent(summary, top, bottom);
+        }
     }
 }
 
@@ -1700,14 +1705,102 @@ void MindMapNode::updateBlockLayout() {
     }
 }
 
+// 计算子节点流：每个普通子节点的块高、每个子节点边界上的额外纵向留白，
+// 以及纯内容高度。留白规则（同一父节点下多条概要允许重叠）：
+//   - 每条概要的覆盖区间 [a,b] 当前纵向范围为起点块顶 → 终点块底；
+//   - 概要子树比该范围高时，超出部分上下平分，分别记到边界 a 和 b+1；
+//   - 同一边界上多条概要只取最大值，不累加；
+//   - 迭代到稳定，使嵌套/重叠概要的留白也计入彼此的覆盖范围。
+void MindMapNode::computeChildFlow(QVector<qreal>& childHeights, QVector<qreal>& gaps,
+                                   qreal& contentHeight) const {
+    childHeights.clear();
+    gaps.clear();
+    contentHeight = 0.0;
+
+    const int n = m_children.size();
+    if (!m_expanded || n == 0) return;
+
+    childHeights.reserve(n);
+    for (auto* child : m_children) {
+        childHeights.append(child ? child->calcRequiredHeight() : 0.0);
+    }
+
+    // 收集当前节点上的概要及其覆盖区间（以子节点下标表示）。
+    QVector<int> firsts;
+    QVector<int> lasts;
+    QVector<qreal> summaryHeights;
+    for (auto* summary : m_summaries) {
+        if (!summary) continue;
+        MindMapNode* first = nullptr;
+        MindMapNode* last = nullptr;
+        if (!resolveCoverRange(summary, &first, &last)) continue;
+        int a = m_children.indexOf(first);
+        int b = m_children.indexOf(last);
+        if (a < 0 || b < 0) continue;
+        if (a > b) qSwap(a, b);
+        firsts.append(a);
+        lasts.append(b);
+        summaryHeights.append(summary->calcRequiredHeight());
+    }
+
+    gaps.fill(0.0, n + 1);
+    if (!firsts.isEmpty()) {
+        // 边界留白会改变覆盖区间的实际范围，范围变大又会改变所需留白，
+        // 因此迭代求稳定值。留白只取最大需求，几轮即可收敛。
+        for (int iter = 0; iter < 8; ++iter) {
+            QVector<qreal> tops(n, 0.0);
+            qreal y = 0.0;
+            for (int i = 0; i < n; ++i) {
+                y += gaps.at(i);
+                tops[i] = y;
+                y += childHeights.at(i);
+                if (i + 1 < n) y += V_GAP;
+            }
+
+            QVector<qreal> next(n + 1, 0.0);
+            for (int j = 0; j < firsts.size(); ++j) {
+                const int a = firsts.at(j);
+                const int b = lasts.at(j);
+                const qreal rangeTop = tops.at(a);
+                const qreal rangeBottom = tops.at(b) + childHeights.at(b);
+                const qreal rangeHeight = rangeBottom - rangeTop;
+                // 概要子树以作用框中心（与覆盖区间纵向中心相同）居中。
+                // 子树比覆盖区间高出的部分上下平分，分别作为区间上、下
+                // 边界的额外留白，使“有效纵向范围”成为两者的并集。
+                const qreal need = summaryHeights.at(j) - rangeHeight;
+                if (need <= 0.0) continue;
+                const qreal up = need / 2.0;
+                const qreal down = need - up;
+                next[a] = qMax(next.at(a), up);
+                next[b + 1] = qMax(next.at(b + 1), down);
+            }
+
+            // 单调只增：某个边界的留白一旦定下就不再收缩，嵌套/互相重叠的
+            // 概要不会来回振荡，至多几轮即可停止。
+            qreal maxDelta = 0.0;
+            for (int k = 0; k <= n; ++k) {
+                next[k] = qMax(next.at(k), gaps.at(k));
+                maxDelta = qMax(maxDelta, qAbs(next.at(k) - gaps.at(k)));
+            }
+            gaps = next;
+            if (maxDelta < 0.01) break;
+        }
+    }
+
+    qreal total = 0.0;
+    for (qreal h : childHeights) total += h;
+    total += (n - 1) * V_GAP;
+    for (qreal g : gaps) total += g;
+    contentHeight = total;
+}
+
 qreal MindMapNode::calcRequiredHeight() const {
     if (!m_expanded || m_children.isEmpty()) return rect().height();
-    qreal total = 0;
-    for (auto* child : m_children) {
-        total += child->calcRequiredHeight();
-    }
-    total += (m_children.size() - 1) * V_GAP;
-    return qMax(total, rect().height());
+    QVector<qreal> heights;
+    QVector<qreal> gaps;
+    qreal contentHeight = 0.0;
+    computeChildFlow(heights, gaps, contentHeight);
+    return qMax(contentHeight, rect().height());
 }
 
 // 在计算任意父节点的子树高度前，先让所有后代使用最新字体、行距和文本宽度完成尺寸计算。
@@ -1716,6 +1809,11 @@ static void refreshSubtreeNodeSizes(MindMapNode* node) {
     node->refreshNodeSizeIfNeeded();
     for (auto* child : node->childNodes()) {
         refreshSubtreeNodeSizes(child);
+    }
+    // 概要子树的高度也参与父节点布局，尺寸缓存必须先刷新，否则预留间隙会
+    // 按上一轮的旧尺寸计算，导致概要子树与相邻分支重叠。
+    for (auto* summary : node->summaryNodes()) {
+        if (summary) refreshSubtreeNodeSizes(summary);
     }
 }
 
@@ -1734,7 +1832,6 @@ void MindMapNode::layoutTree(qreal x, qreal y) {
 }
 
 void MindMapNode::layoutTreeRecursive(qreal x, qreal y) {
-
     // 样式应用会改变文本高度；只在最外层布局入口刷新一次整棵树。
     // 递归子调用复用已计算的 cachedHeight，避免每层重复扫描整个子树。
     qreal subtreeHeight = calcRequiredHeight();
@@ -1743,22 +1840,20 @@ void MindMapNode::layoutTreeRecursive(qreal x, qreal y) {
 
     if (!m_expanded || m_children.isEmpty()) return;
 
+    // 与 calcRequiredHeight() 共用同一份流计算：普通子节点块高 + 原有 V_GAP
+    // + 概要子树超出覆盖区间时在各边界预留的额外留白。
     QVector<qreal> childHeights;
-    qreal totalChildrenHeight = 0;
-    for (auto* child : m_children) {
-        qreal ch = child->calcRequiredHeight();
-        childHeights.append(ch);
-        totalChildrenHeight += ch;
-    }
-    totalChildrenHeight += (m_children.size() - 1) * V_GAP;
+    QVector<qreal> gaps;
+    qreal totalChildrenHeight = 0.0;
+    computeChildFlow(childHeights, gaps, totalChildrenHeight);
 
     qreal childAreaTop = y + (subtreeHeight - totalChildrenHeight) / 2;
-    qreal currentY = childAreaTop;
+    qreal currentY = childAreaTop + gaps.at(0);
     qreal childX = x + rect().width() + H_GAP;
 
     for (int i = 0; i < m_children.size(); ++i) {
         m_children[i]->layoutTreeRecursive(childX, currentY);
-        currentY += childHeights[i] + V_GAP;
+        currentY += childHeights[i] + V_GAP + gaps.at(i + 1);
     }
 }
 

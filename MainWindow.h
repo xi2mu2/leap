@@ -284,6 +284,13 @@ private:
     QShortcut* m_insertImageShortcut = nullptr;
     QShortcut* m_insertFormulaShortcut = nullptr;
     QShortcut* m_arrangeShortcut = nullptr;
+    QShortcut* m_addSummaryShortcut = nullptr;
+    QShortcut* m_addLinkShortcut = nullptr;
+    QShortcut* m_zoomInShortcut = nullptr;
+    QShortcut* m_zoomOutShortcut = nullptr;
+    QShortcut* m_fitToWindowShortcut = nullptr;
+    QShortcut* m_settingsShortcut = nullptr;
+    QShortcut* m_helpShortcut = nullptr;
 
     // 【修复】撤销/恢复按钮改为 IconTextButton，支持主题切换
     IconTextButton* m_undoBtn = nullptr;

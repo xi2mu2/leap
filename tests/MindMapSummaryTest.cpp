@@ -5,10 +5,14 @@
 #include "../MindMapView.h"
 #include <QApplication>
 #include <QGraphicsScene>
+#include <QUndoStack>
+#include <QKeyEvent>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QDebug>
 #include <QMouseEvent>
+#include <QSettings>
+#include <QTemporaryDir>
 #include <cmath>
 #include <memory>
 
@@ -561,6 +565,442 @@ static int boundaryDragReleaseAfterUndo() {
     return 0;
 }
 
+// 回归：选中概要节点按 Tab 建子节点，再反复撤销/重做。
+// 支撑「概要节点按 Tab 添加子节点时偶发闪退」的现场复现：
+// 1) 概要节点本身在 m_summaries 里、不在主布局的 childNodes 里；
+// 2) Tab 走 AddChildCommand，撤销时把新建节点摘出场景，重做再挂回；
+// 3) 若此时新节点正处于编辑态，撤销/重做与编辑态清理的时序最容易出问题。
+static int tabChildOnSummaryUndoRedo() {
+    QGraphicsScene scene;
+    scene.setSceneRect(-4000, -4000, 8000, 8000);
+    std::unique_ptr<MindMapNode> root(buildTree(scene));
+
+    QUndoStack undoStack;
+    MindMapNode::setUndoStack(&undoStack);
+    doLayout(root.get());
+
+    MindMapView view(&scene);
+    view.resize(900, 700);
+    view.show();
+    QApplication::processEvents();
+
+    auto* summary = new MindMapNode(QStringLiteral("概要"));
+    root->addSummary(summary, 0, 2);
+    scene.addItem(summary);
+    doLayout(root.get());
+    root->setNodeSelected(false);
+    summary->setNodeSelected(true);
+
+    auto sendTab = [&view]() {
+        QKeyEvent tab(QEvent::KeyPress, Qt::Key_Tab, Qt::NoModifier);
+        QApplication::sendEvent(&view, &tab);
+        QApplication::processEvents();
+    };
+
+    sendTab();
+    CHECK(summary->childNodes().size() == 1);
+    MindMapNode* child = summary->childNodes().first();
+    CHECK(child->scene() == &scene);
+    CHECK(child->isNodeSelected());
+
+    // 反复撤销/重做：新建节点不断被 detachSubtree/attachSubtree 搬进搬出。
+    for (int round = 0; round < 5; ++round) {
+        undoStack.undo();
+        QApplication::processEvents();
+        CHECK(summary->childNodes().isEmpty());
+        CHECK(child->scene() == nullptr);
+
+        undoStack.redo();
+        QApplication::processEvents();
+        CHECK(summary->childNodes().size() == 1);
+        CHECK(summary->childNodes().first() == child);
+        CHECK(child->scene() == &scene);
+    }
+
+    // 在概要已有子节点时，再按 Tab 建第二个子节点并再撤/重做一轮。
+    summary->setNodeSelected(true);
+    child->setNodeSelected(false);
+    sendTab();
+    CHECK(summary->childNodes().size() == 2);
+    MindMapNode* second = summary->childNodes().at(1);
+
+    undoStack.undo();
+    QApplication::processEvents();
+    CHECK(summary->childNodes().size() == 1);
+    CHECK(summary->childNodes().first() == child);
+    CHECK(second->scene() == nullptr);
+
+    undoStack.redo();
+    QApplication::processEvents();
+    CHECK(summary->childNodes().size() == 2);
+    CHECK(summary->childNodes().at(1) == second);
+    CHECK(second->scene() == &scene);
+
+    // 收尾：把栈里的命令清掉，避免析构时对已卸载的静态栈做操作。
+    undoStack.clear();
+    MindMapNode::setUndoStack(nullptr);
+    return 0;
+}
+
+// 回归：开启“选中节点时自动进入编辑”后，概要节点按 Tab 建子节点
+// 会让新节点直接进入编辑；此时立刻撤销/重做，检验编辑态不会留下悬空状态。
+static int tabChildOnSummaryAutoEditUndoRedo() {
+    QTemporaryDir dir;
+    CHECK(dir.isValid());
+    const QString oldOrg = QCoreApplication::organizationName();
+    const QString oldApp = QCoreApplication::applicationName();
+    const QSettings::Format oldFormat = QSettings::defaultFormat();
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, dir.path());
+    QCoreApplication::setOrganizationName(QStringLiteral("leap-tests"));
+    QCoreApplication::setApplicationName(QStringLiteral("summary-crash-test"));
+    QSettings settings;
+    settings.setValue(QStringLiteral("autoEditOnSelect"), true);
+    settings.sync();
+
+    QGraphicsScene scene;
+    scene.setSceneRect(-4000, -4000, 8000, 8000);
+    std::unique_ptr<MindMapNode> root(buildTree(scene));
+
+    QUndoStack undoStack;
+    MindMapNode::setUndoStack(&undoStack);
+    doLayout(root.get());
+
+    MindMapView view(&scene);
+    view.resize(900, 700);
+    view.show();
+    QApplication::processEvents();
+
+    auto* summary = new MindMapNode(QStringLiteral("概要"));
+    root->addSummary(summary, 0, 2);
+    scene.addItem(summary);
+    doLayout(root.get());
+    root->setNodeSelected(false);
+    summary->setNodeSelected(true);
+
+    auto sendTab = [&view]() {
+        QKeyEvent tab(QEvent::KeyPress, Qt::Key_Tab, Qt::NoModifier);
+        QApplication::sendEvent(&view, &tab);
+        QApplication::processEvents();
+    };
+
+    sendTab();
+    CHECK(summary->childNodes().size() == 1);
+    MindMapNode* child = summary->childNodes().first();
+    CHECK(child->isEditing());
+
+    // 编辑态下直接撤销（对应真实场景 Ctrl+Z）：新建节点被摘出场景。
+    undoStack.undo();
+    QApplication::processEvents();
+    CHECK(summary->childNodes().isEmpty());
+
+    undoStack.redo();
+    QApplication::processEvents();
+    CHECK(summary->childNodes().size() == 1);
+    CHECK(summary->childNodes().first() == child);
+
+    // 重做后的节点状态必须自洽：不能声称还在编辑，场景里却找不到它的文本项。
+    MindMapNode* editing = MindMapNode::findEditingNode(&scene);
+    if (editing) {
+        CHECK(editing->scene() == &scene);
+        // 两步流程：编辑态的 Tab 先退出编辑，保持选中，不立刻建子节点。
+        QKeyEvent exitTab(QEvent::KeyPress, Qt::Key_Tab, Qt::NoModifier);
+        QApplication::sendEvent(&view, &exitTab);
+        QApplication::processEvents();
+        CHECK(!child->isEditing());
+        CHECK(!summary->childNodes().isEmpty());
+    }
+
+    // 收尾任何残留编辑再按 Tab（选中态），确认还能正常建出第二个子节点。
+    if (MindMapNode* stillEditing = MindMapNode::findEditingNode(&scene)) {
+        stillEditing->finishEdit(false);
+        QApplication::processEvents();
+    }
+    summary->setNodeSelected(true);
+    child->setNodeSelected(false);
+    sendTab();
+    CHECK(summary->childNodes().size() == 2);
+
+    undoStack.clear();
+    MindMapNode::setUndoStack(nullptr);
+    QCoreApplication::setOrganizationName(oldOrg);
+    QCoreApplication::setApplicationName(oldApp);
+    QSettings::setDefaultFormat(oldFormat);
+    return 0;
+}
+
+// 回归：撤销/重做不能留下「看不见的选中」。
+// 现象链：删除一个带选中后代的子树 → 撤销把子树挂回 → 后代仍保留选中标记，
+// 与恢复选中的父节点同时高亮，之后选中/删除等操作会误伤这些节点。
+// 这里直接验证：撤销删子树后只剩父节点一个选中，后代必须被清掉。
+static int undoRemovedSubtreeClearsDescendantSelection() {
+    QGraphicsScene scene;
+    scene.setSceneRect(-4000, -4000, 8000, 8000);
+    std::unique_ptr<MindMapNode> root(buildTree(scene));
+
+    QUndoStack undoStack;
+    MindMapNode::setUndoStack(&undoStack);
+    doLayout(root.get());
+
+    MindMapView view(&scene);
+    view.resize(900, 700);
+    view.show();
+    QApplication::processEvents();
+
+    const auto siblings = root->childNodes();
+    MindMapNode* a = siblings.at(0);
+    MindMapNode* a1 = a->childNodes().at(0);
+    MindMapNode* b = siblings.at(1);
+
+    // 选中 a1，再删除它的父节点 a（a 自己也会被选中）。
+    view.clearNodeSelection();
+    a1->setNodeSelected(true);
+    a->setNodeSelected(true);
+    undoStack.push(new RemoveNodeCommand(a, &scene));
+    QApplication::processEvents();
+
+    // 子树整体离场：a1 不能被留在选中状态里。
+    CHECK(!a1->isNodeSelected());
+    CHECK(!a->isNodeSelected());
+
+    // 撤销：子树挂回，只允许 a 一个节点高亮；a1 不能「自己亮起来」。
+    undoStack.undo();
+    QApplication::processEvents();
+    CHECK(a->isNodeSelected());
+    CHECK(!a1->isNodeSelected());
+    CHECK(view.selectedNodeCount() == 1);
+
+    // 选中 a（点击已选中节点的常见路径不清其他选中，这里显式再选一次）。
+    a->setNodeSelected(true);
+    const QPointF a1Before = a1->pos();
+    QKeyEvent down(QEvent::KeyPress, Qt::Key_Down, Qt::NoModifier);
+    QApplication::sendEvent(&view, &down);
+    QApplication::processEvents();
+
+    // 方向键必须是节点导航，不能改动任何节点的位置。
+    CHECK(a1->pos() == a1Before);
+    CHECK(view.selectedNodeCount() >= 1);
+
+    undoStack.clear();
+    MindMapNode::setUndoStack(nullptr);
+    return 0;
+}
+
+// 回归：撤销 AddChildCommand 前如果用户还另外选中了节点，
+// 撤销后不能两个同时高亮。
+static int undoAddChildClearsResidualSelection() {
+    QGraphicsScene scene;
+    scene.setSceneRect(-4000, -4000, 8000, 8000);
+    std::unique_ptr<MindMapNode> root(buildTree(scene));
+
+    QUndoStack undoStack;
+    MindMapNode::setUndoStack(&undoStack);
+    doLayout(root.get());
+
+    MindMapView view(&scene);
+    view.resize(900, 700);
+    view.show();
+    QApplication::processEvents();
+
+    auto* summary = new MindMapNode(QStringLiteral("概要"));
+    root->addSummary(summary, 0, 2);
+    scene.addItem(summary);
+    doLayout(root.get());
+    view.clearNodeSelection();
+    summary->setNodeSelected(true);
+
+    auto sendTab = [&view]() {
+        QKeyEvent tab(QEvent::KeyPress, Qt::Key_Tab, Qt::NoModifier);
+        QApplication::sendEvent(&view, &tab);
+        QApplication::processEvents();
+    };
+    sendTab();
+    CHECK(summary->childNodes().size() == 1);
+    MindMapNode* child = summary->childNodes().first();
+
+    // 模拟撤销前用户还选着别的节点（例如点过根 / Ctrl 点选）。
+    root->setNodeSelected(true);
+    CHECK(view.selectedNodeCount() == 2);
+
+    undoStack.undo();
+    QApplication::processEvents();
+    CHECK(summary->childNodes().isEmpty());
+    // 撤销后必须只恢复概要节点一个选中。
+    CHECK(view.selectedNodeCount() == 1);
+    CHECK(summary->isNodeSelected());
+    CHECK(!root->isNodeSelected());
+
+    undoStack.redo();
+    QApplication::processEvents();
+    CHECK(summary->childNodes().size() == 1);
+    CHECK(summary->childNodes().first() == child);
+    CHECK(view.selectedNodeCount() == 1);
+    CHECK(child->isNodeSelected());
+    CHECK(!summary->isNodeSelected());
+
+    // 选中概要的子节点，按方向键：不应发生任何位置平移。
+    const QPointF before = child->pos();
+    QKeyEvent down(QEvent::KeyPress, Qt::Key_Down, Qt::NoModifier);
+    QApplication::sendEvent(&view, &down);
+    QApplication::processEvents();
+    CHECK(child->pos() == before);
+
+    undoStack.clear();
+    MindMapNode::setUndoStack(nullptr);
+    return 0;
+}
+
+// 回归：悬停查询缓存存的是裸 QGraphicsItem*。
+// 节点在两次 mouseMove 之间被销毁时，缓存必须立即失效，
+// 否则下一次 mouseMove 会对已释放图元做 dynamic_cast（用户现场即崩在这里）。
+static int hoverCacheInvalidatedWhenNodeDies() {
+    QGraphicsScene scene;
+    scene.setSceneRect(-4000, -4000, 8000, 8000);
+    std::unique_ptr<MindMapNode> root(buildTree(scene));
+    MindMapNode::setUndoStack(nullptr);
+    doLayout(root.get());
+
+    MindMapView view(&scene);
+    view.resize(900, 700);
+    view.show();
+    QApplication::processEvents();
+    view.centerOn(root.get());
+    QApplication::processEvents();
+
+    MindMapNode* victim = root->childNodes().at(0);
+    const QPoint pos = view.mapFromScene(victim->mapToScene(victim->rect().center()));
+    auto sendMove = [&]() {
+        QMouseEvent move(QEvent::MouseMove, QPointF(pos),
+                         QPointF(view.viewport()->mapToGlobal(pos)),
+                         Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+        QApplication::sendEvent(view.viewport(), &move);
+    };
+
+    // 第一次移动：填充悬停查询缓存（缓存里包含 victim 这个图元）。
+    sendMove();
+
+    // 直接销毁 victim，且不处理事件循环——模拟「图元刚被删除、changed 信号
+    // 还没投递」的间隙。修复前缓存仍保留 victim 的裸指针。
+    root->removeChild(victim);
+    scene.removeItem(victim);
+    delete victim;
+
+    // 第二次移动：修复前这里会对已释放的 victim 做 dynamic_cast 直接闪退。
+    sendMove();
+    QApplication::processEvents();
+    return 0;
+}
+
+// 回归：概要子树比被概览的区间高时，覆盖区间的有效纵向范围要扩成
+// 「区间 ∪ 概要子树」的并集：多出的高度上下平分，作为相邻兄弟之间的额外留白。
+static int summarySubtreeExpandsVerticalFlow() {
+    QGraphicsScene scene;
+    scene.setSceneRect(-4000, -4000, 8000, 8000);
+    std::unique_ptr<MindMapNode> root(buildTree(scene));
+    MindMapNode::setUndoStack(nullptr);
+
+    auto* summary = new MindMapNode(QStringLiteral("概要"));
+    root->addSummary(summary, 0, 0);
+    scene.addItem(summary);
+    // 三个比普通节点高的子节点，让概要子树远高于被概览的单节点区间。
+    QVector<MindMapNode*> details;
+    for (int i = 0; i < 3; ++i) {
+        auto* detail = new MindMapNode(QStringLiteral("detail%1").arg(i));
+        summary->addChild(detail);
+        scene.addItem(detail);
+        details.append(detail);
+    }
+    doLayout(root.get());
+
+    const auto siblings = root->childNodes();
+    const QRectF coveredRect = sceneRectOf(siblings.at(0));
+    const QRectF nextRect = sceneRectOf(siblings.at(1));
+    const qreal summaryHeight = summary->calcRequiredHeight();
+    const qreal rangeHeight = coveredRect.height();
+    CHECK(summaryHeight > rangeHeight);
+
+    const qreal need = summaryHeight - rangeHeight;
+    const qreal up = need / 2.0;
+    const qreal down = need - up;
+
+    // 覆盖区间上、下边界之外各多出 need/2 的空白，下一个同级节点被整体推开。
+    const qreal coveredTopWithPad = coveredRect.top() - MindMapSummaryItem::BOX_PAD;
+    CHECK(nearValue(nextRect.top() - coveredRect.bottom(),
+                    MindMapNode::V_GAP + down, 1.0));
+
+    // 概要子树整体落在被概览区间与额外留白组成的范围内：
+    // 子树顶 >= 区间顶 - up，子树底 <= 区间底 + down。
+    qreal top = summary->mapRectToScene(summary->rect()).top();
+    qreal bottom = summary->mapRectToScene(summary->rect()).bottom();
+    for (auto* detail : details) {
+        top = qMin(top, sceneRectOf(detail).top());
+        bottom = qMax(bottom, sceneRectOf(detail).bottom());
+    }
+    CHECK(top >= coveredTopWithPad - up - 1.0);
+    CHECK(bottom <= coveredRect.bottom() + MindMapSummaryItem::BOX_PAD + down + 1.0);
+
+    // 重复布局不能继续漂移。
+    const QPointF summaryPos = summary->pos();
+    const QPointF nextPos = siblings.at(1)->pos();
+    doLayout(root.get());
+    CHECK(nearValue(summary->pos().x(), summaryPos.x(), 0.1));
+    CHECK(nearValue(summary->pos().y(), summaryPos.y(), 0.1));
+    CHECK(nearValue(siblings.at(1)->pos().x(), nextPos.x(), 0.1));
+    CHECK(nearValue(siblings.at(1)->pos().y(), nextPos.y(), 0.1));
+    return 0;
+}
+
+// 允许重叠：同一父节点下多条概要在覆盖区间之外的子树高度可以互相重叠，
+// 但不能因此把彼此或普通兄弟挤开；布局结果必须稳定。
+static int multipleSummariesMayOverlap() {
+    QGraphicsScene scene;
+    scene.setSceneRect(-4000, -4000, 8000, 8000);
+    std::unique_ptr<MindMapNode> root(buildTree(scene));
+    MindMapNode::setUndoStack(nullptr);
+
+    auto* first = new MindMapNode(QStringLiteral("概要1"));
+    auto* second = new MindMapNode(QStringLiteral("概要2"));
+    root->addSummary(first, 0, 0);
+    root->addSummary(second, 1, 1);
+    scene.addItem(first);
+    scene.addItem(second);
+    QVector<MindMapNode*> details;
+    for (int i = 0; i < 3; ++i) {
+        auto* d1 = new MindMapNode(QStringLiteral("d1_%1").arg(i));
+        first->addChild(d1);
+        scene.addItem(d1);
+        details.append(d1);
+        auto* d2 = new MindMapNode(QStringLiteral("d2_%1").arg(i));
+        second->addChild(d2);
+        scene.addItem(d2);
+        details.append(d2);
+    }
+    doLayout(root.get());
+
+    // 两条概要的子树在垂直方向上有交叠，这是允许的。
+    auto subtreeRange = [](MindMapNode* summary, qreal* top, qreal* bottom, auto&& self) -> void {
+        *top = qMin(*top, sceneRectOf(summary).top());
+        *bottom = qMax(*bottom, sceneRectOf(summary).bottom());
+        for (auto* child : summary->childNodes()) {
+            self(child, top, bottom, self);
+        }
+    };
+    qreal top1 = 1e9, bottom1 = -1e9, top2 = 1e9, bottom2 = -1e9;
+    subtreeRange(first, &top1, &bottom1, subtreeRange);
+    subtreeRange(second, &top2, &bottom2, subtreeRange);
+    CHECK(qMin(bottom1, bottom2) > qMax(top1, top2));
+
+    // 布局稳定，不会因迭代持续放大间隙。
+    const QPointF secondPos = second->pos();
+    const QPointF thirdSibling = root->childNodes().at(2)->pos();
+    doLayout(root.get());
+    CHECK(nearValue(second->pos().x(), secondPos.x(), 0.1));
+    CHECK(nearValue(second->pos().y(), secondPos.y(), 0.1));
+    CHECK(nearValue(root->childNodes().at(2)->pos().x(), thirdSibling.x(), 0.1));
+    CHECK(nearValue(root->childNodes().at(2)->pos().y(), thirdSibling.y(), 0.1));
+    return 0;
+}
+
 int main(int argc, char** argv) {
     QApplication app(argc, argv);
     int failures = 0;
@@ -569,11 +1009,18 @@ int main(int argc, char** argv) {
     failures += coverShrinksAndPrunes();
     failures += pruneTakesChildrenAndBrace();
     failures += summaryWithChildren();
+    failures += summarySubtreeExpandsVerticalFlow();
+    failures += multipleSummariesMayOverlap();
     failures += serializationRoundTrip();
     failures += rainbowStylesSurviveRoundTrip();
     failures += canCreateSummaryRules();
     failures += hoverPointerSurvivesSummaryDeletion();
     failures += boundaryDragReleaseAfterUndo();
+    failures += tabChildOnSummaryUndoRedo();
+    failures += tabChildOnSummaryAutoEditUndoRedo();
+    failures += undoRemovedSubtreeClearsDescendantSelection();
+    failures += undoAddChildClearsResidualSelection();
+    failures += hoverCacheInvalidatedWhenNodeDies();
     if (failures == 0) {
         qInfo() << "MindMapSummaryTest: all cases passed";
     }
