@@ -446,14 +446,6 @@ void MindMapTextItem::keyPressEvent(QKeyEvent* event) {
         return;
     }
 
-    if (event->key() == Qt::Key_Escape) {
-        event->accept();
-        if (auto* node = dynamic_cast<MindMapNode*>(parentItem())) {
-            node->cancelEdit();
-        }
-        return;
-    }
-
     if (event->key() == Qt::Key_Backspace && !(event->modifiers() & Qt::ControlModifier)) {
         QTextCursor cursor = textCursor();
         if (!cursor.hasSelection() && cursorAtStart()) {

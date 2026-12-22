@@ -1545,10 +1545,35 @@ void MindMapView::reloadMiniMapSettings() {
     }
 
     m_miniMap->setDisplayMode(displayMode);
+    // 专注模式抑制期间，配置重载也不能把刚隐藏的小地图重新叫出来。
+    if (m_miniMapSuppressed) {
+        m_miniMap->setDisplayMode(MindMapMiniMap::DisplayMode::Off);
+    }
     if (displayMode == MindMapMiniMap::DisplayMode::Always) {
         updateMiniMapGeometry();
         m_miniMap->raise();
     }
+}
+
+void MindMapView::setMiniMapSuppressed(bool suppressed) {
+    if (m_miniMapSuppressed == suppressed) return;
+    m_miniMapSuppressed = suppressed;
+    if (!m_miniMap) return;
+
+    if (suppressed) {
+        // DisplayMode::Off 会隐藏并停止后续按移动显现；同时复位缓存的
+        // “配置模式”，解除抑制时才能按 QSettings 重新应用而不是沿用 Off。
+        m_miniMap->setDisplayMode(MindMapMiniMap::DisplayMode::Off);
+    } else {
+        // 恢复时按保存的 minimapMode 重新应用，而不是猜测原模式。
+        reloadMiniMapSettings();
+    }
+}
+
+bool MindMapView::hasLocalEscapeHandler() const {
+    if (m_linkMode || m_endpointDragRelationship) return true;
+    if (m_selectedRelationship && MindMapRelationshipItem::isLive(m_selectedRelationship)) return true;
+    return findLabelEditingRelationship() != nullptr;
 }
 
 void MindMapView::updateDropIndicator() {
@@ -3214,12 +3239,12 @@ void MindMapView::keyPressEvent(QKeyEvent* event) {
         }
     }
 
-    if (event->key() == Qt::Key_Escape && !event->modifiers()) {
-        auto* editingNode = MindMapNode::findEditingNode(scene());
-        if (editingNode) {
-            editingNode->finishEdit();
-            return;
-        }
+    // ESC 不再结束节点编辑；节点编辑只由 Tab / Enter 结束（专注模式用 ESC 退出）。
+    if (event->key() == Qt::Key_Escape && !event->modifiers()
+        && findLabelEditingRelationship()) {
+        finishRelationshipLabelEdit(false);
+        event->accept();
+        return;
     }
 
     if (selectedNodeCount() > 1 && !MindMapNode::findEditingNode(scene())) {

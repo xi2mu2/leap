@@ -14,10 +14,13 @@
 #include <QGraphicsItem>
 #include <QGraphicsScene>
 #include <QJsonObject>
+#include <QKeyEvent>
 #include <QList>
 #include <QPointer>
 #include <QScrollBar>
+#include <QSettings>
 #include <QStringList>
+#include <QTemporaryDir>
 #include <QTextCursor>
 #include <QUndoStack>
 #include <memory>
@@ -970,6 +973,106 @@ static int progressAndPreload() {
 
 } // namespace
 
+// 专注模式的小地图抑制：配置为常亮的小地图在抑制期间隐藏，解除后恢复按设置显示。
+static int focusModeSuppressesMiniMap() {
+    QTemporaryDir dir;
+    CHECK(dir.isValid());
+    const QSettings::Format oldFormat = QSettings::defaultFormat();
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, dir.path());
+    {
+        QSettings settings;
+        settings.setValue(QStringLiteral("minimapMode"), QStringLiteral("always"));
+    }
+
+    QGraphicsScene scene;
+    MindMapView view(&scene);
+    view.resize(800, 600);
+    auto* root = new MindMapNode(QStringLiteral("root"));
+    scene.addItem(root);
+    root->layoutTree(0, 0);
+    root->adjustLayout();
+    view.show();
+    QApplication::processEvents();
+    view.reloadMiniMapSettings();
+
+    QWidget* miniMap = nullptr;
+    for (QObject* child : view.children()) {
+        if (child->inherits("MindMapMiniMap")) {
+            miniMap = qobject_cast<QWidget*>(child);
+            break;
+        }
+    }
+    CHECK(miniMap != nullptr);
+    CHECK(miniMap->isVisible());
+    CHECK(!view.isMiniMapSuppressed());
+
+    view.setMiniMapSuppressed(true);
+    QApplication::processEvents();
+    CHECK(view.isMiniMapSuppressed());
+    CHECK(!miniMap->isVisible());
+
+    // 抑制期间按设置重新加载也不能把常亮小地图叫出来。
+    view.reloadMiniMapSettings();
+    QApplication::processEvents();
+    CHECK(!miniMap->isVisible());
+
+    view.setMiniMapSuppressed(false);
+    QApplication::processEvents();
+    CHECK(!view.isMiniMapSuppressed());
+    CHECK(miniMap->isVisible());
+
+    QSettings::setDefaultFormat(oldFormat);
+    return 0;
+}
+
+// ESC 不再结束节点编辑，也不在选中节点时退出应用；Enter 仍能正常结束编辑。
+static int escapeKeepsNodeEditing() {
+    QGraphicsScene scene;
+    MindMapView view(&scene);
+    view.resize(800, 600);
+    auto* root = new MindMapNode(QStringLiteral("root"));
+    scene.addItem(root);
+    root->layoutTree(0, 0);
+    root->adjustLayout();
+    view.show();
+    QApplication::processEvents();
+
+    root->setNodeSelected(true);
+    root->startEdit();
+    QApplication::processEvents();
+    CHECK(root->isEditing());
+    auto* block = root->editingTextBlock();
+    CHECK(block && block->textItem());
+
+    // 文本项收到 ESC：编辑应保持。
+    QKeyEvent escText(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+    QApplication::sendEvent(block->textItem(), &escText);
+    QApplication::processEvents();
+    CHECK(root->isEditing());
+
+    // 视图收到 ESC：编辑同样保持。
+    QKeyEvent escView(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+    QApplication::sendEvent(&view, &escView);
+    QApplication::processEvents();
+    CHECK(root->isEditing());
+
+    // Enter 仍可结束编辑。
+    QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+    QApplication::sendEvent(&view, &enter);
+    QApplication::processEvents();
+    CHECK(!root->isEditing());
+    CHECK(root->isNodeSelected());
+
+    // 选中但未编辑时 ESC 不再退出应用。
+    QKeyEvent escSelected(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+    QApplication::sendEvent(&view, &escSelected);
+    QApplication::processEvents();
+    CHECK(root->isNodeSelected());
+    CHECK(!root->isEditing());
+    return 0;
+}
+
 int main(int argc, char** argv) {
     QApplication app(argc, argv);
     CHECK(contentAndHistoryIsolation() == 0);
@@ -983,6 +1086,8 @@ int main(int argc, char** argv) {
     CHECK(releaseSharedSceneTreeDoesNotDoubleFree() == 0);
     CHECK(applyStylesAcrossCanvases() == 0);
     CHECK(progressAndPreload() == 0);
+    CHECK(focusModeSuppressesMiniMap() == 0);
+    CHECK(escapeKeepsNodeEditing() == 0);
     qDebug() << "MindMapCanvasWorkspaceTest passed";
     return 0;
 }

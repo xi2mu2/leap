@@ -46,6 +46,12 @@ public:
     void panToSceneCenter(const QPointF& sceneCenter, bool animated);
     // 按 QSettings 里的 minimapMode 重新应用小地图的显示方式。
     void reloadMiniMapSettings();
+    // 专注模式：临时隐藏小地图，不改保存的 minimapMode；解除后按设置恢复。
+    void setMiniMapSuppressed(bool suppressed);
+    bool isMiniMapSuppressed() const { return m_miniMapSuppressed; }
+    // 当前视图是否有自己的 ESC 处理（连线模式/端点拖动/关系标签编辑/连线选中）。
+    // 主窗口用它决定专注模式的 ESC 是交给视图还是退出专注模式。
+    bool hasLocalEscapeHandler() const;
     // 小地图尺寸百分比（100 = 默认）。给插件接口用，宿主会负责持久化。
     int miniMapSizePercent() const;
     void setMiniMapSizePercent(int percent);
@@ -144,6 +150,7 @@ private:
     bool m_hasHoverQueryCache = false;
     bool m_hoverQueryCacheDirty = false;
     bool m_miniMapUpdatePending = false;
+    bool m_miniMapSuppressed = false;
     QParallelAnimationGroup* m_viewportAnimation = nullptr;
     static const QSet<int> s_navKeys;
 

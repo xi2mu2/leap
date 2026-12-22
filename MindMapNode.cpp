@@ -2762,11 +2762,6 @@ void MindMapNode::keyPressEvent(QKeyEvent* event) {
                 }
             }
         }
-        if (event->key() == Qt::Key_Escape) {
-            cancelEdit();
-            event->accept();
-            return;
-        }
         // 【修改】Shift+Enter 在合并状态下插入段落分隔
         if ((event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter)
             && (event->modifiers() & Qt::ShiftModifier)) {
@@ -2977,11 +2972,6 @@ void MindMapNode::keyPressEvent(QKeyEvent* event) {
     case Qt::Key_F2:
     case Qt::Key_Space: {
         startEdit();
-        event->accept();  // 【修复】
-        break;
-    }
-    case Qt::Key_Escape: {
-        QApplication::quit();
         event->accept();  // 【修复】
         break;
     }
