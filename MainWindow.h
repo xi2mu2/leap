@@ -32,6 +32,7 @@ class PluginManager;
 class LeapHostBridge;
 class WindowCaptionButton;
 class LoadingOverlay;
+class FocusExitButton;
 
 namespace QWK {
 class WidgetWindowAgent;
@@ -144,6 +145,11 @@ private:
     void onDuplicateCanvas(const QString& id);
     void onDeleteCanvas(const QString& id);
     void onMoveCanvas(const QString& id, int targetIndex);
+    // 专注模式：全屏并隐藏顶部/底部工具栏与插件侧边栏，右下角保留退出按钮。
+    void enterFocusMode();
+    void exitFocusMode();
+    void positionFocusExitButton();
+    void refreshFocusExitProximity();
     void refreshCanvasBar();
     bool documentIsModified() const;
     // 保存前把所有已加载画布序列化回文档；任一画布失败返回 false。
@@ -258,6 +264,15 @@ private:
     CanvasBar* m_canvasBar = nullptr;
     QToolButton* m_zoomOutBtn = nullptr;
     QToolButton* m_zoomInBtn = nullptr;
+    QToolButton* m_focusBtn = nullptr;
+
+    // 专注模式状态（不持久化）。
+    FocusExitButton* m_focusExitButton = nullptr;
+    QTimer* m_focusHoverTimer = nullptr;
+    bool m_focusMode = false;
+    bool m_focusWasMaximized = false;
+    bool m_focusWasFullScreen = false;
+    QRect m_focusNormalGeometry;
 
     // 【新增】节点操作按钮（始终显示，在公式按钮和编辑按钮之间）
     IconTextButton* m_addSiblingBtn = nullptr;

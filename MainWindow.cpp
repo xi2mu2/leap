@@ -19,6 +19,7 @@ bool UiColors::s_isDark = false;
 #include "MindMapDocument.h"
 #include "CanvasWorkspace.h"
 #include "CanvasBar.h"
+#include "FocusExitButton.h"
 #include "LoadingOverlay.h"
 #include "PerformanceMetrics.h"
 #include "MindMapImageItem.h"
@@ -89,6 +90,7 @@ bool UiColors::s_isDark = false;
 #include <QProgressDialog>
 #include <QColorDialog>
 #include <QCheckBox>
+#include <QCursor>
 #include <QUndoCommand>
 #include <QDesktopServices>
 
@@ -319,6 +321,14 @@ MainWindow::MainWindow(QWidget* parent)
     // 加载浮层只盖住画布区（工具栏/状态栏/侧边栏仍可见），由本类按加载状态控制。
     m_loadingOverlay = new LoadingOverlay(m_workspace);
     qApp->installEventFilter(this);
+
+    // 专注模式的退出按钮：挂在窗口上而不是状态栏里，状态栏隐藏后仍能显示。
+    m_focusExitButton = new FocusExitButton(this);
+    m_focusExitButton->hide();
+    connect(m_focusExitButton, &FocusExitButton::exitRequested, this, &MainWindow::exitFocusMode);
+    m_focusHoverTimer = new QTimer(this);
+    m_focusHoverTimer->setInterval(50);
+    connect(m_focusHoverTimer, &QTimer::timeout, this, &MainWindow::refreshFocusExitProximity);
 
     m_floatingEditToolbar = new FloatingEditToolbar(this);
     connect(m_floatingEditToolbar, &FloatingEditToolbar::boldRequested, this, &MainWindow::onBold);
@@ -659,6 +669,16 @@ void MainWindow::setupStatusBar() {
     m_zoomInBtn->setFixedSize(24, 24);
     layout->addWidget(m_zoomInBtn);
 
+    m_focusBtn = new QToolButton(m_statusBar);
+    m_focusBtn->setObjectName(QStringLiteral("statusFocus"));
+    m_focusBtn->setText(QStringLiteral("专注模式"));
+    m_focusBtn->setToolTip(QStringLiteral("进入专注模式（全屏，Esc 退出）"));
+    m_focusBtn->setFixedHeight(24);
+    m_focusBtn->setCursor(Qt::PointingHandCursor);
+    m_focusBtn->setAutoRaise(true);
+    layout->addWidget(m_focusBtn);
+    connect(m_focusBtn, &QToolButton::clicked, this, &MainWindow::enterFocusMode);
+
     // 文档脏状态由 bindCurrentCanvas() 里对当前 stack 的 cleanChanged 与
     // workspace 的 canvasModifiedChanged 统一刷新，这里不再连旧栈。
     connect(m_zoomOutBtn, &QToolButton::clicked, this, [this]() {
@@ -678,6 +698,81 @@ void MainWindow::updateDocumentStatus() {
     if (m_toolbarDirtyDot) {
         m_toolbarDirtyDot->setVisible(documentIsModified());
     }
+}
+
+void MainWindow::enterFocusMode() {
+    if (m_focusMode || m_loading) return;
+    m_focusMode = true;
+    m_focusWasMaximized = isMaximized();
+    m_focusWasFullScreen = isFullScreen();
+    m_focusNormalGeometry = normalGeometry();
+
+    if (m_toolbar) m_toolbar->hide();
+    if (m_statusBar) m_statusBar->hide();
+    if (m_pluginSidebar) m_pluginSidebar->hide();
+
+    if (m_workspace) {
+        const auto views = m_workspace->loadedViews();
+        for (MindMapView* view : views) view->setMiniMapSuppressed(true);
+    }
+
+    if (m_focusExitButton) {
+        m_focusExitButton->show();
+        positionFocusExitButton();
+        m_focusExitButton->raise();
+        m_focusExitButton->setNearby(false);
+    }
+    showFullScreen();
+    positionFocusExitButton();
+    if (m_focusHoverTimer) m_focusHoverTimer->start();
+    if (m_view) m_view->setFocus();
+}
+
+void MainWindow::exitFocusMode() {
+    if (!m_focusMode) return;
+    m_focusMode = false;
+    if (m_focusHoverTimer) m_focusHoverTimer->stop();
+    if (m_focusExitButton) m_focusExitButton->hide();
+
+    if (m_workspace) {
+        const auto views = m_workspace->loadedViews();
+        for (MindMapView* view : views) view->setMiniMapSuppressed(false);
+    }
+
+    if (m_focusWasFullScreen) {
+        showFullScreen();
+    } else if (m_focusWasMaximized) {
+        showMaximized();
+    } else {
+        showNormal();
+        if (m_focusNormalGeometry.isValid()) setGeometry(m_focusNormalGeometry);
+    }
+
+    if (m_toolbar) m_toolbar->show();
+    if (m_statusBar) m_statusBar->show();
+    if (m_pluginSidebar) m_pluginSidebar->setVisible(m_pluginSidebarVisible);
+    updateFloatingEditToolbar();
+    if (m_view) m_view->setFocus();
+}
+
+void MainWindow::positionFocusExitButton() {
+    if (!m_focusExitButton) return;
+    const int margin = 24;
+    const QSize size = m_focusExitButton->sizeHint().expandedTo(QSize(72, 30));
+    if (m_focusExitButton->size() != size) m_focusExitButton->resize(size);
+    m_focusExitButton->move(qMax(margin, width() - size.width() - margin),
+                            qMax(margin, height() - size.height() - margin));
+}
+
+void MainWindow::refreshFocusExitProximity() {
+    if (!m_focusMode || !m_focusExitButton) return;
+    const QPoint cursor = QCursor::pos();
+    const QRect buttonRect(m_focusExitButton->mapToGlobal(QPoint(0, 0)),
+                           m_focusExitButton->size());
+    const QRect hoverZone = buttonRect.adjusted(-40, -40, 40, 40);
+    const bool inside = hoverZone.contains(cursor);
+    // 只在状态真正变化时启动动画：每 50ms 重启动画会让淡出永远到不了 50%。
+    if (m_focusExitButton->isNearby() != inside) m_focusExitButton->setNearby(inside);
 }
 
 void MainWindow::refreshCanvasBar() {
@@ -888,6 +983,8 @@ void MainWindow::updateWindowChrome(bool dark) {
             "QFrame#statusBar QLabel#zoomValue { color: %4; }"
             "QToolButton#statusZoom { background: transparent; border: 0; border-radius: 6px; color: %3; font-size: 15px; padding: 0; }"
             "QToolButton#statusZoom:hover { background-color: %5; color: %4; }"
+            "QToolButton#statusFocus { background: transparent; border: 0; border-radius: 6px; color: %3; font-size: 12px; padding: 0 8px; }"
+            "QToolButton#statusFocus:hover { background-color: %5; color: %4; }"
             ).arg(UiTheme::css(t.bg),
                   UiTheme::css(t.border),
                   UiTheme::css(t.textSecondary),
@@ -993,7 +1090,8 @@ void MainWindow::setupPluginSidebar() {
 void MainWindow::setPluginSidebarVisible(bool visible) {
     m_pluginSidebarVisible = visible;
     if (m_pluginSidebar) {
-        m_pluginSidebar->setVisible(visible);
+        // 专注模式期间只记偏好，不让侧边栏重新出现；退出时按偏好恢复。
+        m_pluginSidebar->setVisible(visible && !m_focusMode);
     }
     // 让按钮的选中态与侧边栏状态保持一致（例如代码里主动关闭时）。
     if (m_pluginToggleBtn && m_pluginToggleBtn->isChecked() != visible) {
@@ -1110,6 +1208,8 @@ void MainWindow::setupPlugins() {
 // 连接信号，不读取 m_scene/m_view 的旧值。
 void MainWindow::onCanvasViewCreated(MindMapView* view) {
     if (!view) return;
+    // 专注模式中新建/切出的画布也要隐藏小地图。
+    view->setMiniMapSuppressed(m_focusMode);
 
     // 标记本次切换带来了全新视图；紧随其后的 currentCanvasChanged 会消费并清零。
     m_newCanvasViewJustCreated = true;
@@ -1270,6 +1370,17 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
     // 加载期间不接收任何用户输入：既避免在构建/布局中途切画布、编辑，
     // 也避免旧画布上的点击在加载结束后才生效。重绘/定时器照常。
     if (m_loading && event && isBlockingInputEvent(event->type())) return true;
+    // 专注模式：ESC 退出专注模式。但模态对话框、弹出菜单、以及视图自己的局部 ESC
+    // （连线模式/端点拖动/关系标签编辑/选中连线）优先，此时不退出。
+    if (m_focusMode && event && event->type() == QEvent::KeyPress) {
+        auto* key = static_cast<QKeyEvent*>(event);
+        if (key->key() == Qt::Key_Escape && !key->modifiers()
+            && !QApplication::activeModalWidget() && !QApplication::activePopupWidget()
+            && !(m_view && m_view->hasLocalEscapeHandler())) {
+            exitFocusMode();
+            return true;
+        }
+    }
     return QWidget::eventFilter(watched, event);
 }
 
@@ -3380,6 +3491,7 @@ void MainWindow::resizeEvent(QResizeEvent* event) {
     QWidget::resizeEvent(event);
     updateZoomLabel();
     updateFloatingEditToolbar();
+    positionFocusExitButton();
 }
 
 // 【优化】应用主题（深色/浅色）
@@ -3395,6 +3507,13 @@ void MainWindow::applyTheme(bool dark) {
     const auto views = m_workspace ? m_workspace->loadedViews() : QVector<MindMapView*>();
     for (MindMapView* view : views) applyCanvasViewTheme(view, dark);
 
+    // 专注模式：所有已加载与后续创建的视图都临时隐藏小地图。
+    for (MindMapView* view : views) view->setMiniMapSuppressed(m_focusMode);
+    if (m_focusMode) {
+        positionFocusExitButton();
+        if (m_focusExitButton) m_focusExitButton->raise();
+    }
+
     // 2. 主窗口自绘标题栏、命令栏、状态栏、菜单和按钮
     if (m_loadingOverlay) m_loadingOverlay->applyTheme(dark);
     updateWindowChrome(dark);
@@ -3404,6 +3523,7 @@ void MainWindow::applyTheme(bool dark) {
     if (m_floatingEditToolbar) {
         m_floatingEditToolbar->applyTheme(dark);
     }
+    if (m_focusExitButton) m_focusExitButton->applyTheme(dark);
 
     // 3. 插件主题通知放到最后（updateWindowChrome 内部会刷新文档状态）
     if (m_pluginHost) m_pluginHost->notifyThemeChanged(dark);

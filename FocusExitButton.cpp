@@ -15,6 +15,7 @@ FocusExitButton::FocusExitButton(QWidget* parent)
 
     m_fadeAnimation = new QPropertyAnimation(m_opacityEffect, "opacity", this);
     connect(this, &QToolButton::clicked, this, &FocusExitButton::exitRequested);
+    applyTheme(false);
 }
 
 void FocusExitButton::setNearby(bool nearby) {
@@ -31,7 +32,20 @@ qreal FocusExitButton::opacity() const {
 }
 
 void FocusExitButton::applyTheme(bool dark) {
-    Q_UNUSED(dark)
+    m_dark = dark;
+    if (dark) {
+        setStyleSheet(QStringLiteral(
+            "QToolButton#focusExit { background-color: #2563eb; color: #ffffff; border: 0;"
+            " border-radius: 15px; font-size: 13px; font-weight: 600; padding: 0 14px; }"
+            "QToolButton#focusExit:hover { background-color: #3b82f6; }"
+            "QToolButton#focusExit:pressed { background-color: #1d4ed8; }"));
+    } else {
+        setStyleSheet(QStringLiteral(
+            "QToolButton#focusExit { background-color: #1a73e8; color: #ffffff; border: 0;"
+            " border-radius: 15px; font-size: 13px; font-weight: 600; padding: 0 14px; }"
+            "QToolButton#focusExit:hover { background-color: #1765cc; }"
+            "QToolButton#focusExit:pressed { background-color: #1557b0; }"));
+    }
 }
 
 void FocusExitButton::enterEvent(QEnterEvent* event) {

@@ -30,4 +30,5 @@ private:
     QGraphicsOpacityEffect* m_opacityEffect = nullptr;
     QPropertyAnimation* m_fadeAnimation = nullptr;
     bool m_nearby = false;
+    bool m_dark = false;
 };
