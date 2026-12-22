@@ -137,6 +137,8 @@ add_executable(leap WIN32
     CanvasWorkspace.h
     CanvasBar.cpp
     CanvasBar.h
+    FocusExitButton.cpp
+    FocusExitButton.h
     LoadingOverlay.cpp
     LoadingOverlay.h
     MindMapNode.cpp
@@ -402,6 +404,14 @@ if(BUILD_TESTING)
     target_link_libraries(mindmap_canvas_bar_test PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets)
     add_test(NAME mindmap_canvas_bar_test COMMAND mindmap_canvas_bar_test)
     set_tests_properties(mindmap_canvas_bar_test PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+    # 专注模式退出按钮：50% 静态、靠近 100%、离开慢速淡回。
+    add_executable(mindmap_focus_exit_button_test
+        tests/FocusExitButtonTest.cpp FocusExitButton.cpp FocusExitButton.h)
+    target_include_directories(mindmap_focus_exit_button_test PRIVATE "${CMAKE_SOURCE_DIR}")
+    target_link_libraries(mindmap_focus_exit_button_test PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets)
+    add_test(NAME mindmap_focus_exit_button_test COMMAND mindmap_focus_exit_button_test)
+    set_tests_properties(mindmap_focus_exit_button_test PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
     # 加载浮层：延迟出现、阶段文案/进度形态、无取消按钮、画布区几何与主题。
     add_executable(mindmap_loading_overlay_test
