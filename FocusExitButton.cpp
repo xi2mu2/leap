@@ -7,7 +7,7 @@ FocusExitButton::FocusExitButton(QWidget* parent)
     : QToolButton(parent) {
     setObjectName(QStringLiteral("focusExit"));
     setText(QStringLiteral("退出"));
-    setFixedSize(72, 30);
+    setFixedSize(54, 20);
 
     m_opacityEffect = new QGraphicsOpacityEffect(this);
     m_opacityEffect->setOpacity(0.5);
@@ -34,17 +34,19 @@ qreal FocusExitButton::opacity() const {
 void FocusExitButton::applyTheme(bool dark) {
     m_dark = dark;
     if (dark) {
+        // 深色主题自动适配：深灰底、浅色字、深灰边框；悬浮沿用工具栏的 navHover。
         setStyleSheet(QStringLiteral(
-            "QToolButton#focusExit { background-color: #2563eb; color: #ffffff; border: 0;"
-            " border-radius: 15px; font-size: 13px; font-weight: 600; padding: 0 14px; }"
-            "QToolButton#focusExit:hover { background-color: #3b82f6; }"
-            "QToolButton#focusExit:pressed { background-color: #1d4ed8; }"));
+            "QToolButton#focusExit { background-color: #2d333b; color: #e8eaed; border: 1px solid #4a525d;"
+            " border-radius: 6px; font-size: 12px; font-weight: 400; padding: 0 4px; }"
+            "QToolButton#focusExit:hover { background-color: #333333; border-color: #5a626d; color: #ffffff; }"
+            "QToolButton#focusExit:pressed { background-color: #3d3d3d; }"));
     } else {
+        // 浅色主题：白底黑字、1px 浅灰边框；悬浮背景取顶部工具栏的 navHover。
         setStyleSheet(QStringLiteral(
-            "QToolButton#focusExit { background-color: #1a73e8; color: #ffffff; border: 0;"
-            " border-radius: 15px; font-size: 13px; font-weight: 600; padding: 0 14px; }"
-            "QToolButton#focusExit:hover { background-color: #1765cc; }"
-            "QToolButton#focusExit:pressed { background-color: #1557b0; }"));
+            "QToolButton#focusExit { background-color: #ffffff; color: #202124; border: 1px solid #d0d7de;"
+            " border-radius: 6px; font-size: 12px; font-weight: 400; padding: 0 4px; }"
+            "QToolButton#focusExit:hover { background-color: #e2e8f0; border-color: #c4ccd4; color: #202124; }"
+            "QToolButton#focusExit:pressed { background-color: #d7dee7; }"));
     }
 }
 

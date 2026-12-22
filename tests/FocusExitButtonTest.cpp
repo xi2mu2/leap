@@ -27,11 +27,12 @@ void waitMs(int ms) {
 
 int hoverFade() {
     FocusExitButton button;
-    button.resize(72, 30);
     button.show();
     QApplication::processEvents();
     CHECK(button.text() == QStringLiteral("退出"));
     CHECK(button.isVisible());
+    CHECK(button.width() == 54);
+    CHECK(button.height() == 20);
     CHECK(qAbs(button.opacity() - 0.5) < 0.01);
 
     // 靠近：快速提亮到满。
@@ -65,13 +66,17 @@ int hoverFade() {
     QApplication::processEvents();
     CHECK(exits == 1);
 
-    // 主题切换不改变不透明度状态。
+    // 主题切换不改变不透明度状态；浅色为白底，深色自动适配为深色底。
     button.setNearby(true);
     waitMs(160);
     button.applyTheme(true);
     QApplication::processEvents();
     CHECK(button.opacity() > 0.95);
+    CHECK(button.styleSheet().contains(QStringLiteral("#2d333b")));
     button.applyTheme(false);
+    QApplication::processEvents();
+    CHECK(button.styleSheet().contains(QStringLiteral("#ffffff")));
+    CHECK(button.styleSheet().contains(QStringLiteral("#e2e8f0"))); // 悬浮色同顶部工具栏
     return 0;
 }
 

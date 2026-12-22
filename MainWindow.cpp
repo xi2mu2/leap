@@ -802,7 +802,7 @@ void MainWindow::exitFocusMode() {
 void MainWindow::positionFocusExitButton() {
     if (!m_focusExitButton) return;
     const int margin = 24;
-    const QSize size = m_focusExitButton->sizeHint().expandedTo(QSize(72, 30));
+    const QSize size = m_focusExitButton->sizeHint().expandedTo(QSize(54, 20));
     if (m_focusExitButton->size() != size) m_focusExitButton->resize(size);
     m_focusExitButton->move(qMax(margin, width() - size.width() - margin),
                             qMax(margin, height() - size.height() - margin));
