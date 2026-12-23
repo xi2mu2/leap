@@ -881,10 +881,11 @@ void MindMapSettingsDialog::setRainbowEnabled(bool enabled) {
     auto& rainbow = m_editStyles.rainbow;
     rainbow.enabled = enabled;
     if (rainbow.colors.size() != kRainbowBranchPeriod) {
-        rainbow.colors = MindMapRainbowStyle::defaultColors();
-        rainbow.paletteName = QStringLiteral("宝石");
-        // 配色都不成立了，挂在旧六色上的分支覆盖也没有意义。
-        rainbow.branchStyles.clear();
+        const MindMapRainbowStyle fallback = MindMapRainbowStyle::classicRainbow();
+        rainbow.colors = fallback.colors;
+        rainbow.paletteName = fallback.paletteName;
+        // 配色都不成立了，挂在旧六色上的分支覆盖也没有意义；换成经典彩虹自带的规则。
+        rainbow.branchStyles = fallback.branchStyles;
     }
     refreshRainbowChrome();
     refreshPreview();

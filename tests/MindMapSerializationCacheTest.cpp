@@ -37,16 +37,20 @@ static int rainbowNodeChecks() {
     CHECK(a2->styleBranchIndex() == 0);
     CHECK(a1x->styleBranchIndex() == 0);
 
-    // 关闭彩虹时，颜色就是普通层级样式。
-    const MindMapLevelStyles off = root->levelStyles();
-    CHECK(!off.rainbow.enabled);
+    // 关闭彩虹时，颜色就是普通层级样式。新建文档默认开启，这里显式关掉再验证。
+    MindMapLevelStyles off = root->levelStyles();
+    off.rainbow.enabled = false;
+    root->applyLevelStyles(off);
     CHECK(a->styleForCurrentLevel().fillColor == off.firstChild.fillColor);
     CHECK(a1x->styleForCurrentLevel().fillColor == off.deeper.fillColor);
 
     MindMapLevelStyles on = off;
     on.rainbow.enabled = true;
+    // 这里专门测派生规则与用户覆盖的叠加；经典彩虹自带的 1 级跟随填充规则
+    // 会让边框等于填充，清掉它才能观察到默认的派生行为。
+    on.rainbow.branchStyles.clear();
     root->applyLevelStyles(on);
-    const QVector<QColor> palette = MindMapRainbowStyle::defaultColors();
+    const QVector<QColor> palette = off.rainbow.colors;
 
     // 根节点不受彩虹影响。
     CHECK(root->styleForCurrentLevel().fillColor == off.root.fillColor);
@@ -128,7 +132,9 @@ static int rainbowNodeChecks() {
         const QJsonObject tweakedSaved = MindMapIO::serialize(root.get());
         std::unique_ptr<MindMapNode> tweakedReloaded(MindMapIO::deserialize(tweakedSaved));
         CHECK(tweakedReloaded != nullptr);
-        CHECK(tweakedReloaded->levelStyles().rainbow.branchStyles.size() == 1);
+        const auto savedStyles = tweakedReloaded->levelStyles().rainbow.branchStyles;
+        CHECK(savedStyles.size() == on.rainbow.branchStyles.size() + 1);
+        CHECK(savedStyles.contains(MindMapRainbowStyle::branchStyleKey(0, 1)));
         CHECK(tweakedReloaded->childNodes().at(0)->m_fillColor == QColor("#123456"));
     }
 

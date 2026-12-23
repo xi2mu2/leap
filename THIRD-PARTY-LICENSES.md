@@ -33,6 +33,16 @@
 - 许可证：SIL Open Font License 1.1
 - 许可证全文见该目录下的 `OFL.txt` 文件。
 
+## 江城圆体（JiangChengYuanTi）
+
+- 位置：`font/JiangChengYuanTi-400.ttf`、`font/JiangChengYuanTi-700.ttf`（通过 `fonts.qrc` 内嵌进程序，作为新建导图根节点 / 1 级、2 级及以下和概要节点的默认字体）
+- 版本：3.6（2021/10/22）
+- 作者：刘鹏（LiuPeng，@设裂星辰）
+- 许可证：SIL Open Font License 1.1
+- 来源：[猫啃网](https://www.maoken.com/freefonts/4916.html)、[字体作者发布](https://weibo.com/1960937691/Kd7G9hTs9)
+- 许可证全文见 `font/OFL.txt`（程序内亦嵌入为 `:/fonts/OFL.txt`；分发包同目录另附 `OFL-JiangChengYuanTi.txt`）。
+- 说明：这两个 TTF 的 name 表没有 Copyright（name ID 0）记录，作者字段为 `LiuPeng`，许可字段为 SIL OFL 1.1，且未声明 Reserved Font Name。作者与来源信息见 `font/README.md`；字体文件本身未修改，只改成了 ASCII 文件名以便编入资源。
+
 ## QWindowKit
 
 - 位置：`libs/qwindowkit`

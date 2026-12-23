@@ -8,6 +8,7 @@
 #include "StartupDialog.h"
 #include "LeapVersion.h"
 #include "CrashLog.h"
+#include "AppFonts.h"
 
 int main(int argc, char *argv[]) {
     // 【关键】在 QApplication 构造前保存原始命令行参数，
@@ -33,6 +34,8 @@ int main(int argc, char *argv[]) {
     LeapCrashLog::install();
 
     QApplication app(argc, argv);
+    // 新版默认导图字体：江城圆体 400W/700W，仅在本进程内注册，不安装到系统。
+    AppFonts::loadBundledFonts();
     // 版本号来自 VERSION -> Version.h，不在这里硬编码
     QCoreApplication::setApplicationVersion(QStringLiteral(LEAP_VERSION_STRING));
 

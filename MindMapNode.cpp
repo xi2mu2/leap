@@ -15,6 +15,7 @@
 #include <QGraphicsSceneMouseEvent>
 #include <QTextCursor>
 #include <QTextDocumentFragment>
+#include <QTextFragment>
 #include <QTextBlock>
 #include <QTextLayout>
 #include <QApplication>
@@ -651,18 +652,48 @@ void MindMapNode::applyStyle(const MindMapStyle& style, bool updateText, bool re
         for (auto* block : m_blocks) {
             if (block->type() != BlockType::Text) continue;
             auto* textBlock = static_cast<TextBlock*>(block);
+            QTextDocument* document = textBlock->textItem()->document();
+            // 把“用户手动切换的粗体/常规”与“沿用样式字重”区分开：
+            // 段落里显式写出的字重若与旧默认字重不同，就是手动格式，换层级/样式时要保留；
+            // 与旧默认相同（含 Qt 加载 HTML 时把 body 字重摊到每个片段的情况）则跟着样式走。
+            QVector<QPair<int, QPair<int, int>>> manualWeights; // 起点、长度、字重
+            if (!preserveExplicit) {
+                const int oldDefaultWeight = textBlock->textItem()->font().weight();
+                for (QTextBlock paragraph = document->begin(); paragraph.isValid();
+                     paragraph = paragraph.next()) {
+                    for (auto it = paragraph.begin(); !it.atEnd(); ++it) {
+                        const QTextFragment fragment = it.fragment();
+                        if (!fragment.isValid()) continue;
+                        const QTextCharFormat format = fragment.charFormat();
+                        if (format.hasProperty(QTextFormat::FontWeight) &&
+                            format.fontWeight() != oldDefaultWeight) {
+                            manualWeights.append(qMakePair(fragment.position(),
+                                                           qMakePair(fragment.length(), format.fontWeight())));
+                        }
+                    }
+                }
+            }
             textBlock->textItem()->setFont(style.font());
             textBlock->textItem()->setDefaultTextColor(style.textColor);
-            QTextDocument* document = textBlock->textItem()->document();
             if (!preserveExplicit) {
                 // Character formats embedded in HTML override item defaults.
                 QTextCharFormat charFormat;
                 charFormat.setFontFamilies({style.font().family()});
                 charFormat.setFontPointSize(style.font().pointSizeF());
+                charFormat.setFontWeight(static_cast<QFont::Weight>(style.font().weight()));
                 charFormat.setForeground(style.textColor);
                 QTextCursor textCursor(document);
                 textCursor.select(QTextCursor::Document);
                 textCursor.mergeCharFormat(charFormat);
+                // 恢复手动字重（样式默认字重不固定在文字里，让下一次层级变化还能生效）。
+                for (const auto& range : manualWeights) {
+                    QTextCursor cursor(document);
+                    cursor.setPosition(range.first);
+                    cursor.setPosition(range.first + range.second.first, QTextCursor::KeepAnchor);
+                    QTextCharFormat manual;
+                    manual.setFontWeight(static_cast<QFont::Weight>(range.second.second));
+                    cursor.mergeCharFormat(manual);
+                }
             }
             for (QTextBlock paragraph = document->begin(); paragraph.isValid(); paragraph = paragraph.next()) {
                 QTextBlockFormat format = paragraph.blockFormat();

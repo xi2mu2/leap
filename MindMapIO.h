@@ -20,7 +20,7 @@ public:
         QString detail;
     };
     using LoadProgressCallback = std::function<bool(const LoadProgress&)>;
-    static constexpr int CURRENT_VERSION = 12;
+    static constexpr int CURRENT_VERSION = 13;
     static constexpr const char* FILE_FORMAT = "mindmap";
 
     static QJsonObject serialize(MindMapNode* root, const QString& idPrefix = "1");

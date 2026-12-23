@@ -14,7 +14,8 @@ IconTextButton::IconTextButton(const QString& iconName, const QString& text,
     setAccessibleName(text);
     setToolTip(text);
     setCursor(Qt::PointingHandCursor);
-    setFocusPolicy(Qt::StrongFocus);
+    // 鼠标点击按钮不应抢走画布的键盘焦点；键盘用户仍可通过 Tab 到达按钮。
+    setFocusPolicy(Qt::TabFocus);
     setAutoRaise(false);
     setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
     setIconSize(QSize(18, 18));

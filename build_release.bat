@@ -94,6 +94,7 @@ mkdir "%PACKAGE_DIR%"
 copy /y "%BUILD_DIR%\leap.exe" "%PACKAGE_DIR%\" >nul
 if exist "%PROJECT_DIR%\LICENSE" copy /y "%PROJECT_DIR%\LICENSE" "%PACKAGE_DIR%\" >nul
 if exist "%PROJECT_DIR%\THIRD-PARTY-LICENSES.md" copy /y "%PROJECT_DIR%\THIRD-PARTY-LICENSES.md" "%PACKAGE_DIR%\" >nul
+if exist "%PROJECT_DIR%\font\OFL.txt" copy /y "%PROJECT_DIR%\font\OFL.txt" "%PACKAGE_DIR%\OFL-JiangChengYuanTi.txt" >nul
 if exist "%PROJECT_DIR%\leap.ico" copy /y "%PROJECT_DIR%\leap.ico" "%PACKAGE_DIR%\" >nul
 
 rem 插件目录：leap 启动时扫描 <exe 目录>\plugins，用户把插件 dll 连同目录一起拷进来。

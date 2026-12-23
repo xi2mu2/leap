@@ -217,7 +217,12 @@ private:
     // 【新增】更新编辑按钮显示状态
     void updateEditButtonsVisibility();
     void updateFloatingEditToolbar();
+    // 把键盘焦点交回当前画布；有正在编辑的节点时保留文本编辑焦点。
+    void focusCurrentCanvas();
 
+
+    // 有关闭模态对话框/弹出菜单后延迟交回画布焦点的请求。
+    bool m_canvasFocusPending = false;
 
     // 当前画布指针：生命周期由 CanvasWorkspace 管理，这里只是同步出来的只读视图。
     QGraphicsScene* m_scene = nullptr;
@@ -288,7 +293,6 @@ private:
     QShortcut* m_addLinkShortcut = nullptr;
     QShortcut* m_zoomInShortcut = nullptr;
     QShortcut* m_zoomOutShortcut = nullptr;
-    QShortcut* m_fitToWindowShortcut = nullptr;
     QShortcut* m_settingsShortcut = nullptr;
     QShortcut* m_helpShortcut = nullptr;
 

@@ -34,7 +34,7 @@ FloatingEditToolbar::FloatingEditToolbar(QWidget* parent)
     m_highlightDropButton->setArrowType(Qt::DownArrow);
     m_highlightDropButton->setToolTip(QStringLiteral("选择高亮颜色"));
     m_highlightDropButton->setFixedSize(16, 28);
-    m_highlightDropButton->setFocusPolicy(Qt::StrongFocus);
+    m_highlightDropButton->setFocusPolicy(Qt::TabFocus);
     layout->addWidget(m_highlightDropButton);
     connect(m_highlightDropButton, &QToolButton::clicked, this, &FloatingEditToolbar::highlightColorRequested);
 
@@ -58,7 +58,7 @@ QToolButton* FloatingEditToolbar::addButton(const QString& iconName, const QStri
     button->setAccessibleName(tooltip);
     button->setFixedSize(30, 30);
     button->setCursor(Qt::PointingHandCursor);
-    button->setFocusPolicy(Qt::StrongFocus);
+    button->setFocusPolicy(Qt::TabFocus);
     button->setAutoRaise(false);
     layout()->addWidget(button);
     return button;

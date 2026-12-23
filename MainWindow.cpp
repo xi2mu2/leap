@@ -335,14 +335,25 @@ MainWindow::MainWindow(QWidget* parent)
     connect(m_floatingEditToolbar, &FloatingEditToolbar::italicRequested, this, &MainWindow::onItalic);
     connect(m_floatingEditToolbar, &FloatingEditToolbar::underlineRequested, this, &MainWindow::onUnderline);
     connect(m_floatingEditToolbar, &FloatingEditToolbar::highlightRequested, this, &MainWindow::onHighlight);
-    connect(m_floatingEditToolbar, &FloatingEditToolbar::highlightColorRequested, this, &MainWindow::onHighlightColorRequested);
     connect(m_floatingEditToolbar, &FloatingEditToolbar::alignLeftRequested, this, &MainWindow::onAlignLeft);
     connect(m_floatingEditToolbar, &FloatingEditToolbar::alignRightRequested, this, &MainWindow::onAlignRight);
     connect(m_floatingEditToolbar, &FloatingEditToolbar::doneRequested, this, [this]() {
         if (auto* editingNode = MindMapNode::findEditingNode(m_scene)) {
             editingNode->finishEdit();
         }
+        focusCurrentCanvas();
     });
+    connect(m_floatingEditToolbar, &FloatingEditToolbar::highlightColorRequested, this, [this]() {
+        onHighlightColorRequested();
+        focusCurrentCanvas();
+    });
+    // 悬浮格式条由键盘触发时，同样在动作结束后回到画布/编辑文本。
+    for (auto signal : {&FloatingEditToolbar::boldRequested, &FloatingEditToolbar::italicRequested,
+                        &FloatingEditToolbar::underlineRequested, &FloatingEditToolbar::highlightRequested,
+                        &FloatingEditToolbar::alignLeftRequested,
+                        &FloatingEditToolbar::alignRightRequested}) {
+        connect(m_floatingEditToolbar, signal, this, [this]() { focusCurrentCanvas(); });
+    }
 
     setAcceptDrops(true);
 
@@ -374,29 +385,44 @@ MainWindow::MainWindow(QWidget* parent)
     // 【新增】注册全局快捷键（即使焦点在 QGraphicsTextItem 上也能触发）
     m_insertImageShortcut = new QShortcut(QKeySequence("Ctrl+Shift+I"), this);
     m_insertFormulaShortcut = new QShortcut(QKeySequence("Ctrl+Shift+F"), this);
-    connect(m_insertImageShortcut, &QShortcut::activated, this, &MainWindow::onInsertImage);
-    connect(m_insertFormulaShortcut, &QShortcut::activated, this, &MainWindow::onInsertFormula);
+    connect(m_insertImageShortcut, &QShortcut::activated, this, [this]() {
+        onInsertImage();
+        focusCurrentCanvas();
+    });
+    connect(m_insertFormulaShortcut, &QShortcut::activated, this, [this]() {
+        onInsertFormula();
+        focusCurrentCanvas();
+    });
 
     // 【新增】整理布局快捷键
     m_arrangeShortcut = new QShortcut(QKeySequence("Ctrl+Shift+A"), this);
-    connect(m_arrangeShortcut, &QShortcut::activated, this, &MainWindow::onArrange);
+    connect(m_arrangeShortcut, &QShortcut::activated, this, [this]() {
+        onArrange();
+        focusCurrentCanvas();
+    });
 
     // 概要 / 连线快捷键：走与工具栏按钮相同的处理函数，单选/多选规则一致。
     m_addSummaryShortcut = new QShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+S")), this);
     m_addSummaryShortcut->setObjectName(QStringLiteral("shortcutAddSummary"));
-    connect(m_addSummaryShortcut, &QShortcut::activated, this, &MainWindow::onAddSummary);
+    connect(m_addSummaryShortcut, &QShortcut::activated, this, [this]() {
+        onAddSummary();
+        focusCurrentCanvas();
+    });
 
     m_addLinkShortcut = new QShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+L")), this);
     m_addLinkShortcut->setObjectName(QStringLiteral("shortcutAddLink"));
-    connect(m_addLinkShortcut, &QShortcut::activated, this, &MainWindow::onAddLink);
+    connect(m_addLinkShortcut, &QShortcut::activated, this, [this]() {
+        onAddLink();
+        focusCurrentCanvas();
+    });
 
-    // 缩放快捷键：与状态栏按钮同样的 10% 步长；Ctrl+0 适应窗口。
+    // 缩放快捷键：与状态栏按钮同样的 10% 步长。
     m_zoomInShortcut = new QShortcut(QKeySequence(Qt::CTRL | Qt::Key_Equal), this);
     m_zoomInShortcut->setObjectName(QStringLiteral("shortcutZoomIn"));
     connect(m_zoomInShortcut, &QShortcut::activated, this, [this]() {
         if (!m_view) return;
         m_view->setZoomPercent(m_view->zoomPercent() + 10);
-        m_view->setFocus();
+        focusCurrentCanvas();
     });
 
     m_zoomOutShortcut = new QShortcut(QKeySequence(Qt::CTRL | Qt::Key_Minus), this);
@@ -404,25 +430,23 @@ MainWindow::MainWindow(QWidget* parent)
     connect(m_zoomOutShortcut, &QShortcut::activated, this, [this]() {
         if (!m_view) return;
         m_view->setZoomPercent(m_view->zoomPercent() - 10);
-        m_view->setFocus();
-    });
-
-    m_fitToWindowShortcut = new QShortcut(QKeySequence(Qt::CTRL | Qt::Key_0), this);
-    m_fitToWindowShortcut->setObjectName(QStringLiteral("shortcutFitToWindow"));
-    connect(m_fitToWindowShortcut, &QShortcut::activated, this, [this]() {
-        if (!m_view) return;
-        m_view->fitToWindow();
-        m_view->setFocus();
+        focusCurrentCanvas();
     });
 
     // 设置 / 帮助：与工具栏右侧按钮一致。
     m_settingsShortcut = new QShortcut(QKeySequence(Qt::CTRL | Qt::Key_Comma), this);
     m_settingsShortcut->setObjectName(QStringLiteral("shortcutSettings"));
-    connect(m_settingsShortcut, &QShortcut::activated, this, &MainWindow::onSettings);
+    connect(m_settingsShortcut, &QShortcut::activated, this, [this]() {
+        onSettings();
+        focusCurrentCanvas();
+    });
 
     m_helpShortcut = new QShortcut(QKeySequence(Qt::Key_F1), this);
     m_helpShortcut->setObjectName(QStringLiteral("shortcutHelp"));
-    connect(m_helpShortcut, &QShortcut::activated, this, &MainWindow::onHelp);
+    connect(m_helpShortcut, &QShortcut::activated, this, [this]() {
+        onHelp();
+        focusCurrentCanvas();
+    });
 
     updateZoomLabel();
     // 主题以 themeMode 为准（light / dark / system）；没有该键时回退旧的 darkTheme 布尔。
@@ -496,6 +520,17 @@ void MainWindow::setupToolbar() {
         return separator;
     };
 
+    // 菜单动作执行完（包括模态对话框关闭）后把焦点交回画布；
+    // 否则键盘打开菜单再触发动作时，焦点会停留在工具栏按钮上。
+    auto addMenuAction = [this](QMenu* menu, const QString& text, auto method) {
+        QAction* action = menu->addAction(text);
+        connect(action, &QAction::triggered, this, [this, method]() {
+            (this->*method)();
+            focusCurrentCanvas();
+        });
+        return action;
+    };
+
     // 文件菜单。它现在也是自绘标题栏中的第一个入口。
     IconTextButton* fileBtn = new IconTextButton(QStringLiteral("file"), QStringLiteral("文件"));
     fileBtn->setToolTip(QStringLiteral("文件菜单"));
@@ -503,28 +538,38 @@ void MainWindow::setupToolbar() {
 
     QMenu* fileMenu = new QMenu(fileBtn);
     m_fileMenu = fileMenu;
-    fileMenu->addAction(QStringLiteral("新建"), this, &MainWindow::onNew);
-    fileMenu->addAction(QStringLiteral("打开"), this, &MainWindow::onOpen);
-    fileMenu->addAction(QStringLiteral("另存为"), this, &MainWindow::onSaveAs);
+    addMenuAction(fileMenu, QStringLiteral("新建"), &MainWindow::onNew);
+    addMenuAction(fileMenu, QStringLiteral("打开"), &MainWindow::onOpen);
+    addMenuAction(fileMenu, QStringLiteral("另存为"), &MainWindow::onSaveAs);
     fileMenu->addSeparator();
     QMenu* exportSubMenu = fileMenu->addMenu(QStringLiteral("导出"));
     m_exportSubMenu = exportSubMenu;
-    exportSubMenu->addAction(QStringLiteral("导出 PNG"), this, &MainWindow::onExportPng);
-    exportSubMenu->addAction(QStringLiteral("导出 PDF"), this, &MainWindow::onExportPdf);
-    exportSubMenu->addAction(QStringLiteral("导出 SVG"), this, &MainWindow::onExportSvg);
-    exportSubMenu->addAction(QStringLiteral("导出 PPT"), this, &MainWindow::onExportPpt);
-    exportSubMenu->addAction(QStringLiteral("导出大纲"), this, &MainWindow::onExportOutline);
-    exportSubMenu->addAction(QStringLiteral("导出 Mermaid"), this, &MainWindow::onExportMermaid);
+    addMenuAction(exportSubMenu, QStringLiteral("导出 PNG"), &MainWindow::onExportPng);
+    addMenuAction(exportSubMenu, QStringLiteral("导出 PDF"), &MainWindow::onExportPdf);
+    addMenuAction(exportSubMenu, QStringLiteral("导出 SVG"), &MainWindow::onExportSvg);
+    addMenuAction(exportSubMenu, QStringLiteral("导出 PPT"), &MainWindow::onExportPpt);
+    addMenuAction(exportSubMenu, QStringLiteral("导出大纲"), &MainWindow::onExportOutline);
+    addMenuAction(exportSubMenu, QStringLiteral("导出 Mermaid"), &MainWindow::onExportMermaid);
     QMenu* importSubMenu = fileMenu->addMenu(QStringLiteral("导入"));
     importSubMenu->setToolTipsVisible(true);
-    importSubMenu->addAction(QStringLiteral("Mermaid"), this, &MainWindow::onImportMermaid);
-    importSubMenu->addAction(QStringLiteral("大纲(.md)"), this, &MainWindow::onImportOutline);
+    addMenuAction(importSubMenu, QStringLiteral("Mermaid"), &MainWindow::onImportMermaid);
+    addMenuAction(importSubMenu, QStringLiteral("大纲(.md)"), &MainWindow::onImportOutline);
+    connect(fileMenu, &QMenu::aboutToHide, this, [this]() {
+        // 取消菜单或菜单由键盘打开后关闭；等菜单完全隐藏后再交回画布，
+        // 此时 activePopupWidget() 已经清空，不会误判为仍有弹层。
+        QTimer::singleShot(0, this, [this]() {
+            if (isActiveWindow()) focusCurrentCanvas();
+        });
+    });
     fileBtn->setMenu(fileMenu);
     m_toolbarLayout->addWidget(fileBtn);
 
     IconTextButton* saveBtn = new IconTextButton(QStringLiteral("save"), QStringLiteral("保存"));
     saveBtn->setToolTip(QStringLiteral("保存 (Ctrl+S)"));
-    connect(saveBtn, &QToolButton::clicked, this, &MainWindow::onSave);
+    connect(saveBtn, &QToolButton::clicked, this, [this]() {
+        onSave();
+        focusCurrentCanvas();
+    });
     m_toolbarLayout->addWidget(saveBtn);
 
     addSeparator();
@@ -540,11 +585,11 @@ void MainWindow::setupToolbar() {
     // 旧栈的 canUndoChanged/enabled 状态残留。
     connect(m_undoBtn, &QToolButton::clicked, this, [this]() {
         if (m_undoStack) m_undoStack->undo();
-        if (m_view) m_view->setFocus();
+        focusCurrentCanvas();
     });
     connect(m_redoBtn, &QToolButton::clicked, this, [this]() {
         if (m_undoStack) m_undoStack->redo();
-        if (m_view) m_view->setFocus();
+        focusCurrentCanvas();
     });
 
     auto* undoShortcut = new QShortcut(QKeySequence(QStringLiteral("Ctrl+Z")), this);
@@ -577,8 +622,14 @@ void MainWindow::setupToolbar() {
     m_insertImageButton = hiddenImgBtn;
     if (m_view) m_view->setInsertImageButton(hiddenImgBtn);
 
-    connect(insertImgBtn, &QToolButton::clicked, this, &MainWindow::onInsertImage);
-    connect(m_formulaBtn, &QToolButton::clicked, this, &MainWindow::onInsertFormula);
+    connect(insertImgBtn, &QToolButton::clicked, this, [this]() {
+        onInsertImage();
+        focusCurrentCanvas();
+    });
+    connect(m_formulaBtn, &QToolButton::clicked, this, [this]() {
+        onInsertFormula();
+        focusCurrentCanvas();
+    });
 
     m_toolbarLayout->addWidget(insertImgBtn);
     m_toolbarLayout->addWidget(m_formulaBtn);
@@ -593,10 +644,22 @@ void MainWindow::setupToolbar() {
     m_addChildBtn->setToolTip(QStringLiteral("添加子节点 (Tab)"));
     m_addSummaryBtn->setToolTip(QStringLiteral("为选中的多个节点添加概要 (Ctrl+Shift+S)"));
     m_addLinkBtn->setToolTip(QStringLiteral("选中一个节点后点击进入连线模式；选中两个节点直接建立双向连线 (Ctrl+Shift+L)"));
-    connect(m_addSiblingBtn, &QToolButton::clicked, this, &MainWindow::onAddSibling);
-    connect(m_addChildBtn, &QToolButton::clicked, this, &MainWindow::onAddChild);
-    connect(m_addSummaryBtn, &QToolButton::clicked, this, &MainWindow::onAddSummary);
-    connect(m_addLinkBtn, &QToolButton::clicked, this, &MainWindow::onAddLink);
+    connect(m_addSiblingBtn, &QToolButton::clicked, this, [this]() {
+        onAddSibling();
+        focusCurrentCanvas();
+    });
+    connect(m_addChildBtn, &QToolButton::clicked, this, [this]() {
+        onAddChild();
+        focusCurrentCanvas();
+    });
+    connect(m_addSummaryBtn, &QToolButton::clicked, this, [this]() {
+        onAddSummary();
+        focusCurrentCanvas();
+    });
+    connect(m_addLinkBtn, &QToolButton::clicked, this, [this]() {
+        onAddLink();
+        focusCurrentCanvas();
+    });
     m_toolbarLayout->addWidget(m_addSiblingBtn);
     m_toolbarLayout->addWidget(m_addChildBtn);
     m_toolbarLayout->addWidget(m_addSummaryBtn);
@@ -614,17 +677,25 @@ void MainWindow::setupToolbar() {
     connect(m_pluginToggleBtn, &QToolButton::toggled, this, [this](bool checked) {
         setPluginSidebarVisible(checked);
     });
+    // 只有用户点击开关时才回收焦点；程序化恢复侧边栏状态不抢焦点。
+    connect(m_pluginToggleBtn, &QToolButton::clicked, this, [this]() { focusCurrentCanvas(); });
     m_pluginToggleBtn->setVisible(false);
 
     IconTextButton* helpBtn = new IconTextButton(QStringLiteral("help"), QStringLiteral("帮助"));
     helpBtn->setIconOnly(true);
     helpBtn->setToolTip(QStringLiteral("帮助与关于 (F1)"));
-    connect(helpBtn, &QToolButton::clicked, this, &MainWindow::onHelp);
+    connect(helpBtn, &QToolButton::clicked, this, [this]() {
+        onHelp();
+        focusCurrentCanvas();
+    });
 
     auto* settingsBtn = new IconTextButton(QStringLiteral("settings"), QStringLiteral("设置"));
     settingsBtn->setIconOnly(true);
     settingsBtn->setToolTip(QStringLiteral("打开设置 (Ctrl+,)"));
-    connect(settingsBtn, &QToolButton::clicked, this, &MainWindow::onSettings);
+    connect(settingsBtn, &QToolButton::clicked, this, [this]() {
+        onSettings();
+        focusCurrentCanvas();
+    });
 
     m_toolbarLayout->addWidget(m_pluginToggleBtn);
     m_toolbarLayout->addWidget(helpBtn);
@@ -684,12 +755,30 @@ void MainWindow::setupStatusBar() {
 
     m_canvasBar = new CanvasBar(m_statusBar);
     layout->addWidget(m_canvasBar, 1);
-    connect(m_canvasBar, &CanvasBar::addRequested, this, &MainWindow::onAddCanvas);
-    connect(m_canvasBar, &CanvasBar::canvasActivated, this, &MainWindow::onActivateCanvas);
-    connect(m_canvasBar, &CanvasBar::renameRequested, this, &MainWindow::onRenameCanvas);
-    connect(m_canvasBar, &CanvasBar::duplicateRequested, this, &MainWindow::onDuplicateCanvas);
-    connect(m_canvasBar, &CanvasBar::deleteRequested, this, &MainWindow::onDeleteCanvas);
-    connect(m_canvasBar, &CanvasBar::canvasMoveRequested, this, &MainWindow::onMoveCanvas);
+    connect(m_canvasBar, &CanvasBar::addRequested, this, [this]() {
+        onAddCanvas();
+        focusCurrentCanvas();
+    });
+    connect(m_canvasBar, &CanvasBar::canvasActivated, this, [this](const QString& id) {
+        onActivateCanvas(id);
+        focusCurrentCanvas();
+    });
+    connect(m_canvasBar, &CanvasBar::renameRequested, this, [this](const QString& id, const QString& name) {
+        onRenameCanvas(id, name);
+        focusCurrentCanvas();
+    });
+    connect(m_canvasBar, &CanvasBar::duplicateRequested, this, [this](const QString& id) {
+        onDuplicateCanvas(id);
+        focusCurrentCanvas();
+    });
+    connect(m_canvasBar, &CanvasBar::deleteRequested, this, [this](const QString& id) {
+        onDeleteCanvas(id);
+        focusCurrentCanvas();
+    });
+    connect(m_canvasBar, &CanvasBar::canvasMoveRequested, this, [this](const QString& id, int target) {
+        onMoveCanvas(id, target);
+        focusCurrentCanvas();
+    });
     refreshCanvasBar();
 
     m_zoomOutBtn = new QToolButton(m_statusBar);
@@ -703,7 +792,7 @@ void MainWindow::setupStatusBar() {
     m_zoomLabel->setObjectName(QStringLiteral("zoomValue"));
     m_zoomLabel->setAlignment(Qt::AlignCenter);
     m_zoomLabel->setMinimumWidth(40);
-    m_zoomLabel->setToolTip(QStringLiteral("适应窗口 (Ctrl+0)"));
+    m_zoomLabel->setToolTip(QStringLiteral("当前缩放比例"));
     layout->addWidget(m_zoomLabel);
 
     m_zoomInBtn = new QToolButton(m_statusBar);
@@ -712,6 +801,8 @@ void MainWindow::setupStatusBar() {
     m_zoomInBtn->setToolTip(QStringLiteral("放大 (Ctrl+=)"));
     m_zoomInBtn->setFixedSize(24, 24);
     layout->addWidget(m_zoomInBtn);
+    m_zoomOutBtn->setFocusPolicy(Qt::TabFocus);
+    m_zoomInBtn->setFocusPolicy(Qt::TabFocus);
 
     m_focusBtn = new QToolButton(m_statusBar);
     m_focusBtn->setObjectName(QStringLiteral("statusFocus"));
@@ -720,20 +811,24 @@ void MainWindow::setupStatusBar() {
     m_focusBtn->setFixedHeight(24);
     m_focusBtn->setCursor(Qt::PointingHandCursor);
     m_focusBtn->setAutoRaise(true);
+    m_focusBtn->setFocusPolicy(Qt::TabFocus);
     layout->addWidget(m_focusBtn);
-    connect(m_focusBtn, &QToolButton::clicked, this, &MainWindow::enterFocusMode);
+    connect(m_focusBtn, &QToolButton::clicked, this, [this]() {
+        enterFocusMode();
+        focusCurrentCanvas();
+    });
 
     // 文档脏状态由 bindCurrentCanvas() 里对当前 stack 的 cleanChanged 与
     // workspace 的 canvasModifiedChanged 统一刷新，这里不再连旧栈。
     connect(m_zoomOutBtn, &QToolButton::clicked, this, [this]() {
         if (!m_view) return;
         m_view->setZoomPercent(m_view->zoomPercent() - 10);
-        m_view->setFocus();
+        focusCurrentCanvas();
     });
     connect(m_zoomInBtn, &QToolButton::clicked, this, [this]() {
         if (!m_view) return;
         m_view->setZoomPercent(m_view->zoomPercent() + 10);
-        m_view->setFocus();
+        focusCurrentCanvas();
     });
     updateDocumentStatus();
 }
@@ -769,7 +864,7 @@ void MainWindow::enterFocusMode() {
     showFullScreen();
     positionFocusExitButton();
     if (m_focusHoverTimer) m_focusHoverTimer->start();
-    if (m_view) m_view->setFocus();
+    focusCurrentCanvas();
 }
 
 void MainWindow::exitFocusMode() {
@@ -796,7 +891,7 @@ void MainWindow::exitFocusMode() {
     if (m_statusBar) m_statusBar->show();
     if (m_pluginSidebar) m_pluginSidebar->setVisible(m_pluginSidebarVisible);
     updateFloatingEditToolbar();
-    if (m_view) m_view->setFocus();
+    focusCurrentCanvas();
 }
 
 void MainWindow::positionFocusExitButton() {
@@ -1124,6 +1219,7 @@ void MainWindow::setupPluginSidebar() {
     manageBtn->setToolTip(QStringLiteral("打开「设置 → 插件」"));
     connect(manageBtn, &QPushButton::clicked, this, [this]() {
         openSettingsAtPage(QStringLiteral("plugins"));
+        focusCurrentCanvas();
     });
 
     sidebarLayout->addWidget(m_pluginSidebarScroll, 1);
@@ -1411,6 +1507,24 @@ bool isBlockingInputEvent(QEvent::Type type) {
 } // namespace
 
 bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
+    // 之前有动作想交回画布焦点，但当时被模态对话框/弹出菜单占着：
+    // 等顶层窗口隐藏或主窗口重新激活后补做一次。
+    if (m_canvasFocusPending && event) {
+        const QEvent::Type type = event->type();
+        if ((type == QEvent::Hide || type == QEvent::Close) && watched != this) {
+            if (QWidget* widget = qobject_cast<QWidget*>(watched)) {
+                if (widget->isWindow()) {
+                    QTimer::singleShot(0, this, [this]() {
+                        if (m_canvasFocusPending) focusCurrentCanvas();
+                    });
+                }
+            }
+        } else if (type == QEvent::WindowActivate && watched == this) {
+            QTimer::singleShot(0, this, [this]() {
+                if (m_canvasFocusPending) focusCurrentCanvas();
+            });
+        }
+    }
     // 加载期间不接收任何用户输入：既避免在构建/布局中途切画布、编辑，
     // 也避免旧画布上的点击在加载结束后才生效。重绘/定时器照常。
     if (m_loading && event && isBlockingInputEvent(event->type())) return true;
@@ -1616,6 +1730,30 @@ void MainWindow::updateEditButtonsVisibility() {
     updateFloatingEditToolbar();
 }
 
+void MainWindow::focusCurrentCanvas() {
+    if (!m_view) return;
+    // 模态对话框或弹出菜单仍打开时不要抢焦点；记下来，等它们关闭后再交回。
+    if (QApplication::activeModalWidget() || QApplication::activePopupWidget()) {
+        m_canvasFocusPending = true;
+        return;
+    }
+    if (!isActiveWindow()) {
+        m_canvasFocusPending = true;
+        return;
+    }
+    m_canvasFocusPending = false;
+    // 如果仍在节点文本编辑中，键盘焦点应回到编辑文本，而不是只回到画布。
+    if (m_scene) {
+        if (MindMapNode* editingNode = MindMapNode::findEditingNode(m_scene)) {
+            if (editingNode->editingTextBlock() && editingNode->editingTextBlock()->textItem()) {
+                editingNode->editingTextBlock()->textItem()->setFocus();
+                return;
+            }
+        }
+    }
+    m_view->setFocus();
+}
+
 void MainWindow::updateFloatingEditToolbar() {
     if (!m_floatingEditToolbar || !m_view || !m_scene || !m_toolbar) return;
     if (m_loading) {
@@ -1668,14 +1806,20 @@ void MainWindow::onBold() {
     int cursorPos = textItem->textCursor().position();
 
     QTextCursor cursor = textItem->textCursor();
+    // 按“实际生效”的字重取反：默认 700 的根节点/1 级即使没有显式字符格式，
+    // 也要能一键切回常规；默认 400 的节点照旧切到粗体。
+    const QTextCharFormat currentFormat = cursor.charFormat();
+    const bool hasExplicitWeight = currentFormat.hasProperty(QTextFormat::FontWeight);
+    const bool currentlyBold = hasExplicitWeight ? currentFormat.fontWeight() >= QFont::Bold
+                                                 : textItem->font().weight() >= QFont::Bold;
     if (!cursor.hasSelection()) {
-        // 如果没有选中文本，设置后续输入为粗体
+        // 如果没有选中文本，设置后续输入为粗体/常规
         QTextCharFormat fmt;
-        fmt.setFontWeight(cursor.charFormat().fontWeight() == QFont::Bold ? QFont::Normal : QFont::Bold);
+        fmt.setFontWeight(currentlyBold ? QFont::Normal : QFont::Bold);
         textItem->mergeCurrentCharFormat(fmt);
     } else {
         QTextCharFormat fmt;
-        fmt.setFontWeight(cursor.charFormat().fontWeight() == QFont::Bold ? QFont::Normal : QFont::Bold);
+        fmt.setFontWeight(currentlyBold ? QFont::Normal : QFont::Bold);
         cursor.mergeCharFormat(fmt);
         textItem->setTextCursor(cursor);
     }
@@ -2816,7 +2960,7 @@ void MainWindow::onHelp() {
         "<b>Delete / Backspace</b> - 删除节点<br>"
         "<b>Ctrl+Shift+S</b> - 添加概要<br>"
         "<b>Ctrl+Shift+L</b> - 添加连线<br>"
-        "<b>Ctrl+= / Ctrl+- / Ctrl+0</b> - 放大 / 缩小 / 适应窗口<br>"
+        "<b>Ctrl+= / Ctrl+-</b> - 放大 / 缩小<br>"
         "<b>Ctrl+,</b> - 打开设置<br>"
         "<b>F1</b> - 帮助<br>"
         "<b>Ctrl+S</b> - 保存 <br>"), &dialog);
@@ -3747,7 +3891,10 @@ void MainWindow::appendPluginExporters() {
                     if (suffix.startsWith(QLatin1Char('.'))) suffix.remove(0, 1);
                     QString path = QFileDialog::getSaveFileName(
                         this, text, QString(), filter.isEmpty() ? QString() : filter);
-                    if (path.isEmpty()) return;
+                    if (path.isEmpty()) {
+                        focusCurrentCanvas();
+                        return;
+                    }
                     if (!suffix.isEmpty() && !path.endsWith(QLatin1Char('.') + suffix,
                                                              Qt::CaseInsensitive)) {
                         path += QLatin1Char('.') + suffix;
@@ -3757,6 +3904,7 @@ void MainWindow::appendPluginExporters() {
                         QMessageBox::warning(this, text,
                                              error.isEmpty() ? QStringLiteral("导出失败。") : error);
                     }
+                    focusCurrentCanvas();
                 });
     }
 }

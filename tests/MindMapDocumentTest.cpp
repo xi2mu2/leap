@@ -162,10 +162,10 @@ QJsonObject rootWithCustomFields() {
 // ---------------------------------------------------------------- 测试组
 
 static int versionChecks() {
-    // 文件 schema 版本必须正好是 12；节点块版本与它保持同步。
-    CHECK(MindMapIO::CURRENT_VERSION == 12);
+    // 文件 schema 版本必须正好是 13；节点块版本与它保持同步。
+    CHECK(MindMapIO::CURRENT_VERSION == 13);
     const QJsonObject emptyRoot = MindMapIO::createEmptyRootJson();
-    CHECK(emptyRoot.value("version").toInt() == 12);
+    CHECK(emptyRoot.value("version").toInt() == 13);
     CHECK(MindMapIO::isValidRootJson(emptyRoot));
     CHECK(!MindMapIO::isValidRootJson(QJsonObject()));
     return 0;
@@ -230,7 +230,7 @@ static int addCanvasChecks() {
     CHECK(block.value("type").toString() == QStringLiteral("text"));
     CHECK(block.value("text").toString().isEmpty());
     CHECK(added->root.value("text").toString().isEmpty());
-    CHECK(added->root.value("version").toInt() == 12);
+    CHECK(added->root.value("version").toInt() == 13);
     {
         std::unique_ptr<MindMapNode> root(MindMapIO::deserialize(added->root));
         CHECK(root != nullptr);
@@ -730,7 +730,7 @@ static int legacyMigrationChecks() {
     const QJsonObject saved = readJsonObject(newPath);
     CHECK(!saved.isEmpty());
     CHECK(saved.value("format").toString() == QStringLiteral("mindmap"));
-    CHECK(saved.value("version").toInt() == 12);
+    CHECK(saved.value("version").toInt() == 13);
     CHECK(saved.value("activeCanvasId").toString() == migrated.id);
     CHECK(!saved.contains("root"));
     CHECK(saved.contains("canvases"));
@@ -797,7 +797,7 @@ static int multiCanvasFormatChecks() {
 
     const QJsonObject saved = readJsonObject(path);
     CHECK(saved.value("format").toString() == QStringLiteral("mindmap"));
-    CHECK(saved.value("version").toInt() == 12);
+    CHECK(saved.value("version").toInt() == 13);
     CHECK(saved.value("activeCanvasId").toString() == secondId);
     const QJsonArray savedCanvases = saved.value("canvases").toArray();
     CHECK(savedCanvases.size() == 3);
@@ -1109,7 +1109,7 @@ static int loadFailureChecks() {
         const QString path = dir.filePath(QStringLiteral("neither-root-nor-canvases.leap"));
         QJsonObject object;
         object["format"] = QStringLiteral("mindmap");
-        object["version"] = 12;
+        object["version"] = 13;
         CHECK(writeJson(path, object));
         CHECK(loadMustFail(path));
     }

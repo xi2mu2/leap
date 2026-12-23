@@ -151,6 +151,10 @@ public:
     void setDocumentPathProvider(std::function<QString()> provider);
 
 private:
+    // 插件入口的动作结束后，把焦点交回当前画布；如果焦点属于对话框、
+    // 菜单或其它顶层窗口（例如查找面板），则保持不动。
+    void restoreCanvasFocus();
+
     QWidget* m_window = nullptr;
     QWidget* m_container = nullptr;
     QMenu* m_fileMenu = nullptr;

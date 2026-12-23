@@ -685,13 +685,14 @@ static int globalShortcutBindings() {
         QShortcut* settingsShortcut = shortcut("shortcutSettings");
         QShortcut* helpShortcut = shortcut("shortcutHelp");
         CHECK(addSummaryShortcut && addLinkShortcut && zoomInShortcut && zoomOutShortcut
-              && fitToWindowShortcut && settingsShortcut && helpShortcut);
+              && settingsShortcut && helpShortcut);
+        // “适应窗口”已从主窗口移除（仅保留插件 API）；Ctrl+0 不再是主窗口快捷键。
+        CHECK(fitToWindowShortcut == nullptr);
 
         CHECK(addSummaryShortcut->key() == QKeySequence(QStringLiteral("Ctrl+Shift+S")));
         CHECK(addLinkShortcut->key() == QKeySequence(QStringLiteral("Ctrl+Shift+L")));
         CHECK(zoomInShortcut->key() == QKeySequence(QStringLiteral("Ctrl+=")));
         CHECK(zoomOutShortcut->key() == QKeySequence(QStringLiteral("Ctrl+-")));
-        CHECK(fitToWindowShortcut->key() == QKeySequence(QStringLiteral("Ctrl+0")));
         CHECK(settingsShortcut->key() == QKeySequence(QStringLiteral("Ctrl+,")));
         CHECK(helpShortcut->key() == QKeySequence(QStringLiteral("F1")));
 
@@ -737,7 +738,7 @@ static int globalShortcutBindings() {
         QApplication::processEvents();
         CHECK(root->summaryNodes().size() == 1);
 
-        // 缩放：+10% / -10%，再适应窗口。
+        // 缩放：+10% / -10%（“适应窗口”已移除，仅保留插件 API）。
         view->setZoomPercent(100);
         QMetaObject::invokeMethod(shortcut("shortcutZoomIn"), "activated");
         QApplication::processEvents();
@@ -747,11 +748,9 @@ static int globalShortcutBindings() {
         CHECK(view->zoomPercent() == 100);
         view->setZoomPercent(400);
         CHECK(view->zoomPercent() == 400);
-        QMetaObject::invokeMethod(fitToWindowShortcut, "activated");
+        QMetaObject::invokeMethod(shortcut("shortcutZoomOut"), "activated");
         QApplication::processEvents();
-        CHECK(view->zoomPercent() < 400);
-        CHECK(view->zoomPercent() >= 20);
-        CHECK(view->zoomPercent() <= 400);
+        CHECK(view->zoomPercent() == 390);
     }
     MindMapNode::setUndoStack(nullptr);
     QCoreApplication::setOrganizationName(oldOrg);

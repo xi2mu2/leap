@@ -29,6 +29,9 @@ struct MindMapStyle {
     // 同时充当旧文件缺字段时的兜底值。
     QString fontFamily = QStringLiteral("Microsoft YaHei");
     int fontPointSize = 16;
+    // 默认字重：400 = 普通，700 = 粗体。字体族 JiangChengYuanTi 的 400W/700W
+    // 两个文件在 Qt 里是同一字体族；样式只记录字重，由字体选择对应字面。
+    int fontWeight = 400;
     QColor textColor = QColor(5, 56, 96);
     Qt::Alignment alignment = Qt::AlignLeft;
     qreal lineSpacing = 1.0;
@@ -39,10 +42,12 @@ struct MindMapStyle {
     MindMapNodeShape shape = MindMapNodeShape::RoundedRect;
 
     // 组装一个完整的层级样式：字体、字号、字色、填充，边框默认跟随填充。
-    static MindMapStyle make(const QString& family, int pointSize, const QColor& text, const QColor& fill) {
+    static MindMapStyle make(const QString& family, int pointSize, const QColor& text, const QColor& fill,
+                             int weight = 400) {
         MindMapStyle s;
         s.fontFamily = family;
         s.fontPointSize = pointSize;
+        s.fontWeight = weight;
         s.textColor = text;
         s.fillColor = fill;
         s.borderColor = fill;
@@ -52,11 +57,16 @@ struct MindMapStyle {
 
     QColor effectiveBorderColor() const { return borderFollowsFill ? fillColor : borderColor; }
 
-    QFont font() const { return QFont(fontFamily, fontPointSize); }
+    QFont font() const {
+        QFont f(fontFamily, fontPointSize);
+        f.setWeight(static_cast<QFont::Weight>(qBound(100, fontWeight, 900)));
+        return f;
+    }
     QJsonObject toJson() const {
         QJsonObject o;
         o[QStringLiteral("fontFamily")] = fontFamily;
         o[QStringLiteral("fontPointSize")] = fontPointSize;
+        o[QStringLiteral("fontWeight")] = fontWeight;
         o[QStringLiteral("textColor")] = textColor.name(QColor::HexArgb);
         o[QStringLiteral("alignment")] = int(alignment);
         o[QStringLiteral("lineSpacing")] = lineSpacing;
@@ -71,6 +81,8 @@ struct MindMapStyle {
         MindMapStyle s = fallback;
         if (o.contains("fontFamily")) s.fontFamily = o.value("fontFamily").toString(s.fontFamily);
         if (o.contains("fontPointSize")) s.fontPointSize = qBound(6, o.value("fontPointSize").toInt(s.fontPointSize), 96);
+        // 旧文件没有该字段：保持样式原有的 400（fallback），不能用新的层级默认值。
+        if (o.contains("fontWeight")) s.fontWeight = qBound(100, o.value("fontWeight").toInt(s.fontWeight), 900);
         if (o.contains("textColor")) s.textColor = QColor(o.value("textColor").toString());
         if (o.contains("alignment")) s.alignment = Qt::Alignment(o.value("alignment").toInt(int(s.alignment)));
         if (o.contains("lineSpacing")) s.lineSpacing = qBound<qreal>(0.5, o.value("lineSpacing").toDouble(s.lineSpacing), 4.0);
@@ -222,6 +234,21 @@ struct MindMapRainbowStyle {
     QString paletteName = QStringLiteral("宝石");
     QVector<QColor> colors = defaultColors();
 
+    // 新建文档的出厂彩虹配置：开启 + 经典彩虹（含 1 级白字、边框跟随填充规则）。
+    // 旧文件缺 rainbow 字段时仍用上面的旧默认（关闭 + 宝石），见 fromJson()。
+    static MindMapRainbowStyle classicRainbow() {
+        MindMapRainbowStyle s;
+        for (const MindMapRainbowPalette& preset : presets()) {
+            if (preset.name != QStringLiteral("经典彩虹")) continue;
+            s.enabled = true;
+            s.paletteName = preset.name;
+            s.colors = preset.colors;
+            s.branchStyles = preset.branchStyles;
+            break;
+        }
+        return s;
+    }
+
     // 用户逐分支微调过的三色。键 = 周期内分支序号 * 2 + 层级档（0 表示 1 级，1 表示 2 级及更深）。
     // 同一分支的 1 级和 2 级是两套颜色（一个饱和、一个浅），所以要分开记。
     // 空表示全部按派生规则算；某个角色没覆盖时仍然派生，这样改了填充也不会把字色弄糊。
@@ -259,7 +286,7 @@ struct MindMapRainbowStyle {
     }
 
     // 预设配色方案，共 14 套：前 10 套对应常见的"配色性格"（供按风格挑），
-    // 后 4 套是项目自己配的明度/冷暖区间（宝石为默认）。
+    // 后 4 套是项目自己配的明度/冷暖区间（新建文档以经典彩虹为默认）。
     // 色值来源：open-color（MIT）的色阶 + CIELAB 规则生成，选哪六个、怎么排序由本项目决定。
     static QVector<MindMapRainbowPalette> presets() {
         return {
@@ -486,22 +513,45 @@ struct MindMapRainbowStyle {
 };
 
 struct MindMapLevelStyles {
-    // 概要节点的出厂样式：白底、黑边框、黑字。边框默认不跟随填充，否则白底会把边框也变成白色。
+    // 新建文档的默认字体：随应用内置的江城圆体（JiangChengYuanTi），
+    // 400W/700W 是同一字体族的两个字重，由 fontWeight 选择。
+    static QString defaultFontFamily() { return QStringLiteral("JiangChengYuanTi"); }
+
+    // 概要节点的出厂样式：江城圆体 400、白底、黑边框、黑字。边框默认不跟随填充，否则白底会把边框也变成白色。
     static MindMapStyle makeSummaryDefault() {
-        MindMapStyle s = MindMapStyle::make(QStringLiteral("Microsoft YaHei"), 14, QColor(0x00, 0x00, 0x00),
-                                            QColor(0xFF, 0xFF, 0xFF));
+        MindMapStyle s = MindMapStyle::make(defaultFontFamily(), 14, QColor(0x00, 0x00, 0x00),
+                                            QColor(0xFF, 0xFF, 0xFF), 400);
         s.borderColor = QColor(0x00, 0x00, 0x00);
         s.borderFollowsFill = false;
         return s;
     }
 
-    // 新建文档的默认外观：根节点深蓝底白字、1 级稍亮的蓝底白字、2 级浅蓝底深蓝字。
+    // 旧版（引入字重与经典彩虹默认值之前）的文件样式：旧文件缺字段时以它兜底，
+    // 保证打开旧文件时外观不因“新默认值”而改变。
+    static MindMapLevelStyles legacyDefaults() {
+        MindMapLevelStyles s;
+        s.root = MindMapStyle::make(QStringLiteral("Microsoft YaHei"), 25,
+                                    QColor(0xFF, 0xFF, 0xFF), QColor(0x00, 0x00, 0x7F), 400);
+        s.firstChild = MindMapStyle::make(QStringLiteral("Microsoft YaHei"), 20,
+                                          QColor(0xFF, 0xFF, 0xFF), QColor(0x00, 0x00, 0xAB), 400);
+        s.deeper = MindMapStyle::make(QStringLiteral("Microsoft YaHei"), 16,
+                                      QColor(0x05, 0x38, 0x60), QColor(0xD3, 0xEA, 0xFD), 400);
+        s.summary = MindMapStyle::make(QStringLiteral("Microsoft YaHei"), 14, QColor(0x00, 0x00, 0x00),
+                                       QColor(0xFF, 0xFF, 0xFF), 400);
+        s.summary.borderColor = QColor(0x00, 0x00, 0x00);
+        s.summary.borderFollowsFill = false;
+        s.rainbow = MindMapRainbowStyle{};
+        return s;
+    }
+
+    // 新建文档的默认外观：根节点、1 级用江城圆体 700W，2 级及以下、概要节点用 400W；
+    // 默认开启“经典彩虹”色卡。层级填充色仍是关闭彩虹时的底色。
     MindMapStyle root =
-        MindMapStyle::make(QStringLiteral("Microsoft YaHei"), 25, QColor(0xFF, 0xFF, 0xFF), QColor(0x00, 0x00, 0x7F));
+        MindMapStyle::make(defaultFontFamily(), 25, QColor(0xFF, 0xFF, 0xFF), QColor(0x00, 0x00, 0x7F), 700);
     MindMapStyle firstChild =
-        MindMapStyle::make(QStringLiteral("Microsoft YaHei"), 20, QColor(0xFF, 0xFF, 0xFF), QColor(0x00, 0x00, 0xAB));
-    MindMapStyle deeper = MindMapStyle::make(QStringLiteral("Microsoft YaHei"), 16, QColor(0x05, 0x38, 0x60),
-                                             QColor(0xD3, 0xEA, 0xFD));
+        MindMapStyle::make(defaultFontFamily(), 20, QColor(0xFF, 0xFF, 0xFF), QColor(0x00, 0x00, 0xAB), 700);
+    MindMapStyle deeper = MindMapStyle::make(defaultFontFamily(), 16, QColor(0x05, 0x38, 0x60),
+                                             QColor(0xD3, 0xEA, 0xFD), 400);
     // 概要节点专用样式：不参与层级配色，独立配置。
     // 默认是「白底 + 黑边框 + 黑字」；开启彩虹分支时，边框与字色会在
     // MindMapNode::styleForCurrentLevel() 里按所属分支重新派生（见该函数）。
@@ -509,7 +559,8 @@ struct MindMapLevelStyles {
 
     // 彩虹分支配置与上面的层级样式并存：开启时层级样式原样保留（只是被分支色盖住显示），
     // 关闭后立刻恢复成上次的层级样式，两套设置互不擦除。
-    MindMapRainbowStyle rainbow;
+    // 新建文档默认开启，色卡为“经典彩虹”；旧文件缺 rainbow 字段时由 legacyDefaults 兜底为关闭。
+    MindMapRainbowStyle rainbow = MindMapRainbowStyle::classicRainbow();
 
     // 按层级 key（root / firstChild / deeper / summary）取默认样式，供设置对话框的“恢复默认”使用。
     static MindMapStyle defaultFor(const QString& key) {
@@ -530,11 +581,15 @@ struct MindMapLevelStyles {
         return o;
     }
     static MindMapLevelStyles fromJson(const QJsonObject& o) {
+        // 旧文件缺字段时用 legacyDefaults 兜底：旧文件默认仍是微软雅黑、400 字重、
+        // 彩虹关闭 + 宝石色卡，不跟随新建文档的新默认值。
+        const MindMapLevelStyles fallback = legacyDefaults();
         MindMapLevelStyles s;
-        s.root = MindMapStyle::fromJson(o.value("root").toObject(), s.root);
-        s.firstChild = MindMapStyle::fromJson(o.value("firstChild").toObject(), s.firstChild);
-        s.deeper = MindMapStyle::fromJson(o.value("deeper").toObject(), s.deeper);
-        s.summary = MindMapStyle::fromJson(o.value("summary").toObject(), s.summary);
+        s.root = MindMapStyle::fromJson(o.value("root").toObject(), fallback.root);
+        s.firstChild = MindMapStyle::fromJson(o.value("firstChild").toObject(), fallback.firstChild);
+        s.deeper = MindMapStyle::fromJson(o.value("deeper").toObject(), fallback.deeper);
+        s.summary = MindMapStyle::fromJson(o.value("summary").toObject(), fallback.summary);
+        // rainbow 字段缺失：fromJson({}) 返回关闭 + 宝石，即旧版默认。
         s.rainbow = MindMapRainbowStyle::fromJson(o.value("rainbow").toObject());
         return s;
     }

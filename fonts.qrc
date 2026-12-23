@@ -1,0 +1,7 @@
+<RCC>
+    <qresource prefix="/">
+        <file alias="fonts/JiangChengYuanTi-400.ttf">font/JiangChengYuanTi-400.ttf</file>
+        <file alias="fonts/JiangChengYuanTi-700.ttf">font/JiangChengYuanTi-700.ttf</file>
+        <file alias="fonts/OFL.txt">font/OFL.txt</file>
+    </qresource>
+</RCC>

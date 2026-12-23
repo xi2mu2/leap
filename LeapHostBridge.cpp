@@ -9,6 +9,7 @@
 #include "UiColors.h"
 
 #include <QAction>
+#include <QApplication>
 #include <QCoreApplication>
 #include <QGraphicsScene>
 #include <QGridLayout>
@@ -191,7 +192,12 @@ QAction* LeapHostBridge::addToolbarButton(const LeapToolbarButtonSpec& spec) {
         shortcut->setContext(Qt::WindowShortcut);
         connect(shortcut, &QShortcut::activated, action, &QAction::trigger);
     }
-    connect(button, &QToolButton::clicked, action, &QAction::trigger);
+    connect(button, &QToolButton::clicked, this, [this, action]() {
+        action->trigger();
+        // 插件的动作可能同步打开面板并自己设置焦点；延后一拍再判断是否
+        // 需要把焦点还给画布，避免抢走查找面板等窗口的输入焦点。
+        QTimer::singleShot(0, this, [this]() { restoreCanvasFocus(); });
+    });
 
     // 放进当前插件的分组网格。侧边栏的可见性由 MainWindow 管，这里不碰。
     QGridLayout* grid = groupGridForCurrentPlugin();
@@ -234,7 +240,31 @@ void LeapHostBridge::finishCurrentPlugin() {
 QAction* LeapHostBridge::addFileMenuAction(const QString& text) {
     if (!m_fileMenu) return nullptr;
     QAction* action = m_fileMenu->addAction(text);
+    connect(action, &QAction::triggered, this, [this]() {
+        QTimer::singleShot(0, this, [this]() { restoreCanvasFocus(); });
+    });
     return action;
+}
+
+void LeapHostBridge::restoreCanvasFocus() {
+    QWidget* window = m_window;
+    if (!window) return;
+    // 模态对话框、菜单或插件自己打开并激活的面板拥有焦点时不要抢回来。
+    if (QApplication::activeModalWidget() || QApplication::activePopupWidget()) return;
+    if (QWidget* focused = QApplication::focusWidget()) {
+        if (focused->window() != window) return;
+    }
+    if (!window->isActiveWindow()) return;
+
+    if (m_scene) {
+        if (MindMapNode* node = MindMapNode::findEditingNode(m_scene)) {
+            if (node->editingTextBlock() && node->editingTextBlock()->textItem()) {
+                node->editingTextBlock()->textItem()->setFocus();
+                return;
+            }
+        }
+    }
+    if (m_view) m_view->setFocus();
 }
 
 bool LeapHostBridge::hasSelectedNode() const {

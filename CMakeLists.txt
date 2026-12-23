@@ -99,6 +99,8 @@ endif()
 # 【修复】添加 WIN32，避免启动时弹出 cmd 黑框
 add_executable(leap WIN32
     main.cpp
+    AppFonts.cpp
+    AppFonts.h
     CrashLog.cpp
     CrashLog.h
     MainWindow.cpp
@@ -177,6 +179,7 @@ add_executable(leap WIN32
     ${LEAP_UPDATE_SOURCES}
     ${LEAP_UPDATE_HEADERS}
     leap.qrc
+    fonts.qrc
     ${JKQTMATHTEXT_SOURCES}
     ${JKQTCOMMON_SOURCES}
     ${LEAP_RC_FILE}
@@ -203,7 +206,7 @@ if(BUILD_TESTING)
 
     # Exercise real node/document/image mutations and file round trips.
     get_target_property(LEAP_CACHE_TEST_SOURCES leap SOURCES)
-    list(REMOVE_ITEM LEAP_CACHE_TEST_SOURCES main.cpp leap.qrc ${LEAP_RC_FILE})
+    list(REMOVE_ITEM LEAP_CACHE_TEST_SOURCES main.cpp leap.qrc fonts.qrc ${LEAP_RC_FILE})
     add_executable(mindmap_serialization_cache_test
         tests/MindMapSerializationCacheTest.cpp ${LEAP_CACHE_TEST_SOURCES})
     target_include_directories(mindmap_serialization_cache_test PRIVATE "${CMAKE_SOURCE_DIR}" "${CMAKE_SOURCE_DIR}/libs" "${LEAP_GENERATED_DIR}")
@@ -290,6 +293,12 @@ if(BUILD_TESTING)
     add_executable(mindmap_style_test tests/MindMapStyleTest.cpp)
     target_link_libraries(mindmap_style_test PRIVATE Qt6::Core Qt6::Gui)
     add_test(NAME mindmap_style_test COMMAND mindmap_style_test)
+
+    # AppFonts：内置字体从 qrc 注册，不依赖系统安装；两个字重和许可文本都要在。
+    add_executable(mindmap_app_fonts_test tests/AppFontsTest.cpp AppFonts.cpp AppFonts.h fonts.qrc)
+    target_link_libraries(mindmap_app_fonts_test PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets)
+    add_test(NAME mindmap_app_fonts_test COMMAND mindmap_app_fonts_test)
+    set_tests_properties(mindmap_app_fonts_test PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
     add_executable(mindmap_rainbow_style_test tests/MindMapRainbowStyleTest.cpp)
     target_link_libraries(mindmap_rainbow_style_test PRIVATE Qt6::Core Qt6::Gui)
@@ -410,6 +419,19 @@ if(BUILD_TESTING)
     target_link_libraries(mindmap_canvas_bar_test PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets)
     add_test(NAME mindmap_canvas_bar_test COMMAND mindmap_canvas_bar_test)
     set_tests_properties(mindmap_canvas_bar_test PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+    # 工具栏焦点回收：鼠标点击工具栏按钮后焦点回到画布，Space 等按键操作节点；
+    # 节点编辑中则保留文本焦点；Tab 仍可到达按钮。复用主程序源列表。
+    find_package(Qt6 REQUIRED COMPONENTS Test)
+    add_executable(mindmap_toolbar_focus_test
+        tests/ToolbarFocusTest.cpp ${LEAP_CACHE_TEST_SOURCES})
+    target_include_directories(mindmap_toolbar_focus_test PRIVATE "${CMAKE_SOURCE_DIR}" "${CMAKE_SOURCE_DIR}/libs" "${LEAP_GENERATED_DIR}")
+    target_link_libraries(mindmap_toolbar_focus_test PRIVATE ${LEAP_MAIN_TEST_LINK_LIBS} Qt6::Test)
+    if(WIN32)
+        target_link_libraries(mindmap_toolbar_focus_test PRIVATE dwmapi bcrypt)
+    endif()
+    add_test(NAME mindmap_toolbar_focus_test COMMAND mindmap_toolbar_focus_test)
+    set_tests_properties(mindmap_toolbar_focus_test PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
     # 专注模式：入口/退出按钮、全屏、工具栏隐藏、ESC 优先级与节点编辑 ESC 行为。
     add_executable(mindmap_focus_mode_test
