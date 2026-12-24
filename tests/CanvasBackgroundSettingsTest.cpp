@@ -1,5 +1,5 @@
-// 设置页「画布背景」卡片：默认缩略图/选择图片/移除/统一开关存在，
-// 统一开关读取文档并在切换时发出信号；设为默认需要确认；对话框取消不回退背景。
+// 设置页「画布背景」卡片：默认 / 图片两张等大卡片二选一，下面是常驻的图片操作按钮；
+// 统一开关开启前会确认；对话框取消不回退背景。
 #include "../MindMapDocument.h"
 #include "../MindMapSettingsDialog.h"
 #include "../MindMapNode.h"
@@ -39,6 +39,30 @@ int cardAndUnifiedToggle() {
     CHECK(dialog.findChild<QAbstractButton*>(QStringLiteral("canvasBackgroundDefault")) != nullptr);
     CHECK(dialog.findChild<QAbstractButton*>(QStringLiteral("canvasBackgroundChoose")) != nullptr);
     CHECK(dialog.findChild<QAbstractButton*>(QStringLiteral("canvasBackgroundRemove")) != nullptr);
+    CHECK(dialog.findChild<QAbstractButton*>(QStringLiteral("canvasBackgroundCrop")) != nullptr);
+    // 旧版重复的状态展示（预览块 + 文件名）已删除。
+    CHECK(dialog.findChild<QWidget*>(QStringLiteral("canvasBackgroundPreview")) == nullptr);
+    CHECK(dialog.findChild<QWidget*>(QStringLiteral("canvasBackgroundName")) == nullptr);
+
+    auto* defaultButton = dialog.findChild<QAbstractButton*>(
+        QStringLiteral("canvasBackgroundDefault"));
+    auto* imageButton = dialog.findChild<QAbstractButton*>(
+        QStringLiteral("canvasBackgroundChoose"));
+    auto* cropButton = dialog.findChild<QAbstractButton*>(
+        QStringLiteral("canvasBackgroundCrop"));
+    auto* removeButton = dialog.findChild<QAbstractButton*>(
+        QStringLiteral("canvasBackgroundRemove"));
+    // 默认背景：默认卡片选中，图片操作常驻但禁用，不隐藏（避免布局跳动）。
+    CHECK(defaultButton->isChecked());
+    CHECK(!imageButton->isChecked());
+    CHECK(!cropButton->isHidden());
+    CHECK(!removeButton->isHidden());
+    CHECK(!cropButton->isEnabled());
+    CHECK(!removeButton->isEnabled());
+
+    // 两张卡片互斥。
+    CHECK(defaultButton->isCheckable() && imageButton->isCheckable());
+
     auto* toggle = dialog.findChild<ToggleSwitch*>(
         QStringLiteral("canvasBackgroundUnifiedToggle"));
     CHECK(toggle != nullptr);
@@ -106,6 +130,77 @@ void clickMessageBoxWhenReady(QMessageBox::ButtonRole role) {
     });
 }
 
+// 有图片：图片卡片选中、图片操作可用；统一开关开启时若会覆盖其它画布的不同背景需确认。
+int imageCardAndUnifyConfirmation() {
+    MindMapDocument document = MindMapDocument::createNew();
+    const QString first = document.currentCanvasId();
+    const CanvasBackground red = redImageBackground();
+    CHECK(document.setCanvasBackground(first, red));
+    // 第二张画布是默认背景（与当前画布的图片不同），用来触发「统一会覆盖」确认。
+    const QString second = document.addCanvas();
+    CHECK(document.setCurrentCanvasId(first));
+
+    std::unique_ptr<MindMapNode> root(new MindMapNode(QStringLiteral("根节点")));
+    MindMapSettingsDialog dialog(root.get(), {}, {}, &document, QSize(1200, 800));
+
+    auto* defaultButton = dialog.findChild<QAbstractButton*>(
+        QStringLiteral("canvasBackgroundDefault"));
+    auto* imageButton = dialog.findChild<QAbstractButton*>(
+        QStringLiteral("canvasBackgroundChoose"));
+    auto* cropButton = dialog.findChild<QAbstractButton*>(
+        QStringLiteral("canvasBackgroundCrop"));
+    auto* removeButton = dialog.findChild<QAbstractButton*>(
+        QStringLiteral("canvasBackgroundRemove"));
+    CHECK(defaultButton && imageButton && cropButton && removeButton);
+
+    // 有图片：图片卡片选中，操作可用。
+    CHECK(!defaultButton->isChecked());
+    CHECK(imageButton->isChecked());
+    CHECK(cropButton->isEnabled());
+    CHECK(removeButton->isEnabled());
+
+    // 统一开关：取消确认则不改变文档，开关回到原状态、不发信号。
+    auto* toggle = dialog.findChild<ToggleSwitch*>(
+        QStringLiteral("canvasBackgroundUnifiedToggle"));
+    CHECK(toggle != nullptr);
+    CHECK(toggle->isChecked());
+    bool unified = true;
+    int changed = 0;
+    QObject::connect(&dialog, &MindMapSettingsDialog::backgroundUnificationChanged,
+                     [&unified, &changed, &document](bool value) {
+        unified = value;
+        ++changed;
+        // 与 MainWindow 的接线一致：开启时把当前画布背景套到所有画布。
+        if (value) {
+            document.applyBackgroundToAllCanvases(
+                document.canvasBackground(document.currentCanvasId()));
+        }
+    });
+    toggle->click();
+    QApplication::processEvents();
+    CHECK(!unified && changed == 1);
+    CHECK(!document.backgroundUnified());
+
+    // 再打开：因为第二张画布背景不同，需要确认；选「否」不生效。
+    clickMessageBoxWhenReady(QMessageBox::NoRole);
+    toggle->click();
+    QApplication::processEvents();
+    CHECK(changed == 1);
+    CHECK(unified == false);
+    CHECK(!document.backgroundUnified());
+    CHECK(toggle->isChecked() == false);
+
+    // 再打开并确认：生效。
+    clickMessageBoxWhenReady(QMessageBox::YesRole);
+    toggle->click();
+    QApplication::processEvents();
+    CHECK(changed == 2);
+    CHECK(unified == true);
+    CHECK(document.backgroundUnified());
+    CHECK(document.canvasBackground(second).imageData == red.imageData);
+    return 0;
+}
+
 // 默认背景按钮需要二次确认：取消不改，确认后才改为默认。
 int defaultBackgroundNeedsConfirmation() {
     MindMapDocument document = MindMapDocument::createNew();
@@ -160,6 +255,7 @@ int defaultBackgroundNeedsConfirmation() {
 int main(int argc, char** argv) {
     QApplication app(argc, argv);
     CHECK(cardAndUnifiedToggle() == 0);
+    CHECK(imageCardAndUnifyConfirmation() == 0);
     CHECK(defaultBackgroundNeedsConfirmation() == 0);
     qInfo() << "CanvasBackgroundSettingsTest passed";
     return 0;

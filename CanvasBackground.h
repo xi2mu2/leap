@@ -19,6 +19,12 @@ struct CanvasBackground {
     // x/y 可能为负（框内原图之外的部分在画布上显示主题底色）。
     QRectF crop = QRectF(0, 0, 1, 1);
     bool isImage() const { return type == Type::Image && !imageData.isEmpty(); }
+    bool operator==(const CanvasBackground& other) const {
+        return type == other.type && imageName == other.imageName
+            && imageFormat == other.imageFormat && imageData == other.imageData
+            && crop == other.crop;
+    }
+    bool operator!=(const CanvasBackground& other) const { return !(*this == other); }
 };
 
 // 裁剪窗口允许的最小缩放（1.0 = 刚好铺满，0.25 = 铺满尺寸的 25%）。

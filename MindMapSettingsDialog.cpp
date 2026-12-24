@@ -1316,29 +1316,74 @@ QWidget* MindMapSettingsDialog::buildThemePage() {
     return page;
 }
 
-// 「画布背景」卡片：默认背景缩略图 + 选择/重新裁剪/移除图片 + 统一开关。
-// 所有交互即时生效；取消时由 MainWindow 按打开前的快照恢复。
+// 「画布背景」卡片：默认 / 图片两张等大卡片二选一，下面是图片操作与统一开关。
+// 所有交互即时生效，关闭设置窗口不回退。
 QWidget* MindMapSettingsDialog::buildCanvasBackgroundCard(QWidget* page) {
     QGridLayout* grid = nullptr;
     QWidget* card = createGroupCard(QStringLiteral("画布背景"), &grid);
 
-    auto* defaultRow = new QWidget(card);
-    auto* defaultRowLayout = new QHBoxLayout(defaultRow);
-    defaultRowLayout->setContentsMargins(0, 0, 0, 0);
-    defaultRowLayout->setSpacing(10);
-    m_backgroundDefault = new QToolButton(defaultRow);
-    m_backgroundDefault->setObjectName(QStringLiteral("canvasBackgroundDefault"));
-    m_backgroundDefault->setText(QStringLiteral("默认"));
-    m_backgroundDefault->setToolTip(QStringLiteral("跟随主题的纯色背景"));
-    m_backgroundDefault->setCheckable(true);
-    m_backgroundDefault->setToolButtonStyle(Qt::ToolButtonTextUnderIcon);
-    m_backgroundDefault->setIconSize(QSize(88, 54));
-    m_backgroundDefault->setFixedSize(112, 104);
-    m_backgroundDefault->setCursor(Qt::PointingHandCursor);
+    auto* choiceRow = new QWidget(card);
+    auto* choiceLayout = new QHBoxLayout(choiceRow);
+    choiceLayout->setContentsMargins(0, 0, 0, 0);
+    choiceLayout->setSpacing(12);
+
+    const QSize thumbSize(88, 54);
+    const QSize cardSize(112, 104);
+
+    const auto styleCard = [&](QToolButton* button, const QString& objectName, const QString& text,
+                               const QString& tooltip) {
+        button->setObjectName(objectName);
+        button->setText(text);
+        button->setToolTip(tooltip);
+        button->setCheckable(true);
+        button->setAutoRaise(false);
+        button->setToolButtonStyle(Qt::ToolButtonTextUnderIcon);
+        button->setIconSize(thumbSize);
+        button->setFixedSize(cardSize);
+        button->setCursor(Qt::PointingHandCursor);
+        choiceLayout->addWidget(button);
+    };
+
+    m_backgroundDefault = new QToolButton(choiceRow);
+    styleCard(m_backgroundDefault, QStringLiteral("canvasBackgroundDefault"),
+              QStringLiteral("默认"), QStringLiteral("跟随主题的纯色背景"));
     m_backgroundDefault->setIcon(QIcon(makeCanvasBackgroundThumbnail(
-        QSize(88, 54), effectiveDark(), devicePixelRatioF())));
-    defaultRowLayout->addWidget(m_backgroundDefault);
-    defaultRowLayout->addStretch(1);
+        thumbSize, effectiveDark(), devicePixelRatioF())));
+
+    m_backgroundChoose = new QToolButton(choiceRow);
+    styleCard(m_backgroundChoose, QStringLiteral("canvasBackgroundChoose"),
+              QStringLiteral("图片"), QStringLiteral("选择一张图片作为背景"));
+    m_backgroundChoose->setIcon(QIcon(makeCanvasImagePlaceholderThumbnail(
+        thumbSize, effectiveDark(), devicePixelRatioF())));
+
+    auto* group = new QButtonGroup(this);
+    group->setExclusive(true);
+    group->addButton(m_backgroundDefault);
+    group->addButton(m_backgroundChoose);
+
+    choiceRow->setMaximumWidth(2 * cardSize.width() + 12 + 4);
+    choiceLayout->addStretch(1);
+    grid->addWidget(choiceRow, 0, 0, 1, 2);
+
+    auto* actionsRow = new QWidget(card);
+    auto* actionsLayout = new QHBoxLayout(actionsRow);
+    actionsLayout->setContentsMargins(0, 0, 0, 0);
+    actionsLayout->setSpacing(8);
+
+    m_backgroundCrop = new QPushButton(QStringLiteral("重新裁剪"), actionsRow);
+    m_backgroundCrop->setObjectName(QStringLiteral("canvasBackgroundCrop"));
+    m_backgroundCrop->setAutoDefault(false);
+    m_backgroundCrop->setCursor(Qt::PointingHandCursor);
+    actionsLayout->addWidget(m_backgroundCrop);
+
+    m_backgroundRemove = new QPushButton(QStringLiteral("移除图片"), actionsRow);
+    m_backgroundRemove->setObjectName(QStringLiteral("canvasBackgroundRemove"));
+    m_backgroundRemove->setAutoDefault(false);
+    m_backgroundRemove->setCursor(Qt::PointingHandCursor);
+    actionsLayout->addWidget(m_backgroundRemove);
+    actionsLayout->addStretch(1);
+    grid->addWidget(actionsRow, 1, 0, 1, 2);
+
     connect(m_backgroundDefault, &QToolButton::clicked, this, [this]() {
         if (!m_document) return;
         const bool unify = m_backgroundUnifiedToggle && m_backgroundUnifiedToggle->isChecked();
@@ -1359,48 +1404,6 @@ QWidget* MindMapSettingsDialog::buildCanvasBackgroundCard(QWidget* page) {
         emit canvasBackgroundChanged(CanvasBackground{}, unify);
         refreshCanvasBackgroundControls();
     });
-    grid->addWidget(defaultRow, 0, 0, 1, 2);
-
-    auto* imageRow = new QWidget(card);
-    auto* imageRowLayout = new QHBoxLayout(imageRow);
-    imageRowLayout->setContentsMargins(0, 0, 0, 0);
-    imageRowLayout->setSpacing(10);
-
-    m_backgroundPreview = new QLabel(imageRow);
-    m_backgroundPreview->setObjectName(QStringLiteral("canvasBackgroundPreview"));
-    m_backgroundPreview->setFixedSize(88, 54);
-    m_backgroundPreview->setAlignment(Qt::AlignCenter);
-    m_backgroundPreview->setStyleSheet(QStringLiteral(
-        "QLabel#canvasBackgroundPreview { border: 1px solid %1; border-radius: 6px; background: %2; }")
-        .arg(effectiveDark() ? QStringLiteral("#4a525d") : QStringLiteral("#d0d7de"),
-             effectiveDark() ? QStringLiteral("#2d333b") : QStringLiteral("#f1f3f4")));
-    imageRowLayout->addWidget(m_backgroundPreview);
-
-    m_backgroundName = new QLabel(QStringLiteral("未选择图片"), imageRow);
-    m_backgroundName->setObjectName(QStringLiteral("canvasBackgroundName"));
-    m_backgroundName->setMinimumWidth(0);
-    m_backgroundName->setMaximumWidth(150);
-    m_backgroundName->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-    imageRowLayout->addWidget(m_backgroundName, 1);
-
-    m_backgroundChoose = new QPushButton(QStringLiteral("选择图片…"), imageRow);
-    m_backgroundChoose->setObjectName(QStringLiteral("canvasBackgroundChoose"));
-    m_backgroundChoose->setAutoDefault(false);
-    m_backgroundChoose->setCursor(Qt::PointingHandCursor);
-    imageRowLayout->addWidget(m_backgroundChoose);
-
-    m_backgroundCrop = new QPushButton(QStringLiteral("重新裁剪"), imageRow);
-    m_backgroundCrop->setObjectName(QStringLiteral("canvasBackgroundCrop"));
-    m_backgroundCrop->setAutoDefault(false);
-    m_backgroundCrop->setCursor(Qt::PointingHandCursor);
-    imageRowLayout->addWidget(m_backgroundCrop);
-
-    m_backgroundRemove = new QPushButton(QStringLiteral("移除图片"), imageRow);
-    m_backgroundRemove->setObjectName(QStringLiteral("canvasBackgroundRemove"));
-    m_backgroundRemove->setAutoDefault(false);
-    m_backgroundRemove->setCursor(Qt::PointingHandCursor);
-    imageRowLayout->addWidget(m_backgroundRemove);
-    grid->addWidget(imageRow, 1, 0, 1, 2);
 
     auto* unifiedRow = new QWidget(card);
     auto* unifiedLayout = new QHBoxLayout(unifiedRow);
@@ -1413,12 +1416,10 @@ QWidget* MindMapSettingsDialog::buildCanvasBackgroundCard(QWidget* page) {
     unifiedLayout->addWidget(m_backgroundUnifiedToggle, 0);
     unifiedLayout->addStretch(1);
     addFormRow(grid, 2, QStringLiteral("统一到所有画布"), unifiedRow,
-               QStringLiteral("开启时当前画布的背景会应用到文档内所有画布，之后选择的背景也同步到全部画布，"
-                              "新建画布继承同一背景；关闭后只修改当前画布。"));
+               QStringLiteral("开启后，当前背景会应用到所有画布。"));
 
     auto* hint = new QLabel(
-        QStringLiteral("背景图片只用于主界面装饰：固定在窗口上，不随视野移动，也不参与任何导出。"
-                       "图片会嵌入文档，换一台电脑打开也能看到。"),
+        QStringLiteral("图片固定在窗口上，不随视野移动，也不参与导出；随文档保存。"),
         card);
     hint->setObjectName(QStringLiteral("hintLabel"));
     hint->setWordWrap(true);
@@ -1426,6 +1427,29 @@ QWidget* MindMapSettingsDialog::buildCanvasBackgroundCard(QWidget* page) {
 
     const auto syncUnified = [this](bool checked) {
         if (!m_document) return;
+        if (checked) {
+            // 开启前先确认：会把当前画布的背景铺到所有画布，覆盖其它画布已有的背景。
+            const CanvasBackground current =
+                m_document->canvasBackground(m_document->currentCanvasId());
+            bool overwrites = false;
+            for (const CanvasData& canvas : m_document->canvases()) {
+                if (canvas.background != current) {
+                    overwrites = true;
+                    break;
+                }
+            }
+            if (overwrites) {
+                const auto answer = QMessageBox::question(
+                    this, QStringLiteral("统一到所有画布"),
+                    QStringLiteral("开启后，当前画布的背景会应用到所有画布，"
+                                   "其它画布已有的背景将被覆盖，是否继续？"),
+                    QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+                if (answer != QMessageBox::Yes) {
+                    m_backgroundUnifiedToggle->setCheckedInstant(false);
+                    return;
+                }
+            }
+        }
         m_document->setBackgroundUnified(checked);
         emit backgroundUnificationChanged(checked);
         refreshCanvasBackgroundControls();
@@ -1434,34 +1458,45 @@ QWidget* MindMapSettingsDialog::buildCanvasBackgroundCard(QWidget* page) {
 
     const auto chooseImage = [this]() {
         if (!m_document) return;
+        // 「图片」卡片是可勾选按钮（互斥组）：用户在文件对话框/裁剪窗口取消时
+        // 要把勾选状态恢复成文档当前的样子，否则会看起来已经切到了图片背景。
+        const auto restore = [this]() { refreshCanvasBackgroundControls(); };
         const QString path = QFileDialog::getOpenFileName(
             this, QStringLiteral("选择背景图片"), QString(),
             QStringLiteral("图片 (*.png *.jpg *.jpeg *.webp *.bmp);;所有文件 (*)"));
-        if (path.isEmpty()) return;
+        if (path.isEmpty()) {
+            restore();
+            return;
+        }
         CanvasBackground background;
         QString error;
         if (!CanvasBackgroundImage::normalize(path, &background, &error)) {
             QMessageBox::warning(this, QStringLiteral("无法使用这张图片"),
                                  error.isEmpty() ? QStringLiteral("图片读取失败。") : error);
+            restore();
             return;
         }
         QImage image;
         if (!image.loadFromData(background.imageData)) {
             QMessageBox::warning(this, QStringLiteral("无法使用这张图片"),
                                  QStringLiteral("图片解码失败。"));
+            restore();
             return;
         }
         CanvasBackgroundCropDialog cropDialog(image, QRectF(0, 0, 1, 1),
                                               QSizeF(m_canvasViewportSize),
                                               effectiveDark() ? QColor(30, 30, 30) : QColor(Qt::white),
                                               this);
-        if (cropDialog.exec() != QDialog::Accepted) return;
+        if (cropDialog.exec() != QDialog::Accepted) {
+            restore();
+            return;
+        }
         background.crop = cropDialog.crop();
         const bool unify = m_backgroundUnifiedToggle && m_backgroundUnifiedToggle->isChecked();
         emit canvasBackgroundChanged(background, unify);
         refreshCanvasBackgroundControls();
     };
-    connect(m_backgroundChoose, &QPushButton::clicked, this, chooseImage);
+    connect(m_backgroundChoose, &QToolButton::clicked, this, chooseImage);
 
     connect(m_backgroundCrop, &QPushButton::clicked, this, [this]() {
         if (!m_document) return;
@@ -1506,43 +1541,41 @@ void MindMapSettingsDialog::refreshCanvasBackgroundControls() {
         hasDocument ? m_document->canvasBackground(m_document->currentCanvasId()) : CanvasBackground();
     const bool isImage = background.isImage();
 
+    // 两张卡片二选一：图片卡片没有图片时显示占位（加号）并用「图片」标签，
+    // 有图片时显示按 crop 画出的缩略图。
     m_backgroundDefault->setChecked(!isImage);
+    m_backgroundChoose->setChecked(isImage);
     const bool enabled = hasDocument;
     m_backgroundDefault->setEnabled(enabled);
     m_backgroundChoose->setEnabled(enabled);
     m_backgroundCrop->setEnabled(enabled && isImage);
     m_backgroundRemove->setEnabled(enabled && isImage);
-    m_backgroundCrop->setVisible(isImage);
-    m_backgroundRemove->setVisible(isImage);
     m_backgroundUnifiedToggle->setEnabled(enabled);
 
+    const QSize thumbSize(88, 54);
+    const qreal dpr = devicePixelRatioF();
+    m_backgroundDefault->setIcon(QIcon(makeCanvasBackgroundThumbnail(
+        thumbSize, effectiveDark(), dpr)));
+
     if (!isImage) {
-        m_backgroundPreview->setPixmap(QPixmap());
-        m_backgroundPreview->setText(QStringLiteral("默认"));
-        m_backgroundName->setText(QStringLiteral("未选择图片"));
+        m_backgroundChoose->setIcon(QIcon(makeCanvasImagePlaceholderThumbnail(
+            thumbSize, effectiveDark(), dpr)));
+        m_backgroundChoose->setToolTip(QStringLiteral("选择一张图片作为背景"));
         return;
     }
 
     QImage image;
     if (image.loadFromData(background.imageData)) {
-        QImage shown = image;
-        const QRectF crop = background.crop;
-        if (crop.width() > 0 && crop.height() > 0) {
-            shown = image.copy(QRectF(crop.x() * image.width(), crop.y() * image.height(),
-                                      crop.width() * image.width(),
-                                      crop.height() * image.height()).toRect());
-        }
-        m_backgroundPreview->setPixmap(QPixmap::fromImage(
-            shown.scaled(m_backgroundPreview->size() * devicePixelRatioF(),
-                         Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation)));
-        m_backgroundPreview->setText(QString());
+        m_backgroundChoose->setIcon(QIcon(makeCanvasBackgroundImageThumbnail(
+            image, background.crop, thumbSize, effectiveDark(), dpr)));
     } else {
-        m_backgroundPreview->setPixmap(QPixmap());
-        m_backgroundPreview->setText(QStringLiteral("图片"));
+        m_backgroundChoose->setIcon(QIcon(makeCanvasImagePlaceholderThumbnail(
+            thumbSize, effectiveDark(), dpr)));
     }
-    m_backgroundName->setText(background.imageName.isEmpty() ? QStringLiteral("背景图片")
-                                                             : background.imageName);
-    m_backgroundName->setToolTip(background.imageName);
+    const QString name =
+        background.imageName.isEmpty() ? QStringLiteral("背景图片") : background.imageName;
+    m_backgroundChoose->setToolTip(
+        QStringLiteral("当前背景：%1（点击更换图片）").arg(name));
 }
 
 QWidget* MindMapSettingsDialog::buildOperationPage() {
@@ -2241,18 +2274,8 @@ void MindMapSettingsDialog::applyThemeToDialog() {
     }
     refreshRainbowSwatches();
 
-    // 画布背景：默认缩略图与预览边框跟随当前主题重绘。
-    if (m_backgroundDefault) {
-        m_backgroundDefault->setIcon(QIcon(makeCanvasBackgroundThumbnail(
-            QSize(88, 54), effectiveDark(), devicePixelRatioF())));
-        if (m_backgroundPreview) {
-            m_backgroundPreview->setStyleSheet(QStringLiteral(
-                "QLabel#canvasBackgroundPreview { border: 1px solid %1; border-radius: 6px; background: %2; }")
-                .arg(effectiveDark() ? QStringLiteral("#4a525d") : QStringLiteral("#d0d7de"),
-                     effectiveDark() ? QStringLiteral("#2d333b") : QStringLiteral("#f1f3f4")));
-        }
-        refreshCanvasBackgroundControls();
-    }
+    // 画布背景：两张卡片的缩略图跟随当前主题重绘（refresh 会重画默认/占位/图片缩略图）。
+    if (m_backgroundDefault) refreshCanvasBackgroundControls();
 
     applyDarkTitleBar();
 }

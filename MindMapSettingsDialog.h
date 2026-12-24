@@ -239,11 +239,9 @@ private:
     MindMapDocument* m_document = nullptr;
     QSize m_canvasViewportSize;
     QToolButton* m_backgroundDefault = nullptr;
-    QPushButton* m_backgroundChoose = nullptr;
+    QToolButton* m_backgroundChoose = nullptr; // 「图片」卡片：没有图片时是选择入口
     QPushButton* m_backgroundCrop = nullptr;
     QPushButton* m_backgroundRemove = nullptr;
-    QLabel* m_backgroundPreview = nullptr;
-    QLabel* m_backgroundName = nullptr;
     ToggleSwitch* m_backgroundUnifiedToggle = nullptr;
 
     // 操作页

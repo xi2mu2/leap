@@ -283,22 +283,22 @@ QPushButton#ghostButton {
 }
 QPushButton#ghostButton:hover { background: @NAV_HOVER; color: @TEXT_PRIMARY; }
 QPushButton#ghostButton:focus { border: 2px solid @FOCUS_RING; padding: 0 9px; }
-/* 画布背景卡片里的操作按钮：与卡片里的其它文字按钮（保存色卡 / 删除色卡）同一风格。 */
-QPushButton#canvasBackgroundChoose, QPushButton#canvasBackgroundCrop, QPushButton#canvasBackgroundRemove {
+/* 画布背景卡片里的图片操作按钮：与卡片里的其它文字按钮（保存色卡 / 删除色卡）同一风格。 */
+QPushButton#canvasBackgroundCrop, QPushButton#canvasBackgroundRemove {
     background: transparent;
     border-color: transparent;
     color: @TEXT_SECONDARY;
     padding: 0 10px;
 }
-QPushButton#canvasBackgroundChoose:hover, QPushButton#canvasBackgroundCrop:hover, QPushButton#canvasBackgroundRemove:hover {
+QPushButton#canvasBackgroundCrop:hover, QPushButton#canvasBackgroundRemove:hover {
     background: @NAV_HOVER;
     color: @TEXT_PRIMARY;
 }
-QPushButton#canvasBackgroundChoose:focus, QPushButton#canvasBackgroundCrop:focus, QPushButton#canvasBackgroundRemove:focus {
+QPushButton#canvasBackgroundCrop:focus, QPushButton#canvasBackgroundRemove:focus {
     border: 2px solid @FOCUS_RING;
     padding: 0 9px;
 }
-QPushButton#canvasBackgroundChoose:disabled, QPushButton#canvasBackgroundCrop:disabled, QPushButton#canvasBackgroundRemove:disabled {
+QPushButton#canvasBackgroundCrop:disabled, QPushButton#canvasBackgroundRemove:disabled {
     color: @TEXT_DISABLED;
 }
 
@@ -329,7 +329,7 @@ QToolButton#chipButton:hover { border-color: @CONTROL_HOVER; }
 QToolButton#chipButton:checked { background: @ACCENT_SOFT; border-color: @ACCENT_BORDER; color: @ACCENT; font-weight: 600; }
 QToolButton#chipButton:focus { border-color: @ACCENT; }
 
-QToolButton#themeCard, QToolButton#canvasBackgroundDefault {
+QToolButton#themeCard, QToolButton#canvasBackgroundDefault, QToolButton#canvasBackgroundChoose {
     background: @CARD;
     color: @TEXT_LABEL;
     border: 2px solid @BORDER;
@@ -337,9 +337,10 @@ QToolButton#themeCard, QToolButton#canvasBackgroundDefault {
     padding: 8px;
     font-size: 13px;
 }
-QToolButton#themeCard:hover, QToolButton#canvasBackgroundDefault:hover { border-color: @CONTROL_BORDER; color: @TEXT_PRIMARY; }
-QToolButton#themeCard:checked, QToolButton#canvasBackgroundDefault:checked { border-color: @ACCENT; color: @ACCENT; font-weight: 600; }
-QToolButton#themeCard:focus, QToolButton#canvasBackgroundDefault:focus { border-color: @ACCENT; }
+QToolButton#themeCard:hover, QToolButton#canvasBackgroundDefault:hover, QToolButton#canvasBackgroundChoose:hover { border-color: @CONTROL_BORDER; color: @TEXT_PRIMARY; }
+QToolButton#themeCard:checked, QToolButton#canvasBackgroundDefault:checked, QToolButton#canvasBackgroundChoose:checked { border-color: @ACCENT; color: @ACCENT; font-weight: 600; }
+QToolButton#themeCard:focus, QToolButton#canvasBackgroundDefault:focus, QToolButton#canvasBackgroundChoose:focus { border-color: @ACCENT; }
+QToolButton#canvasBackgroundDefault:disabled, QToolButton#canvasBackgroundChoose:disabled { color: @TEXT_DISABLED; border-color: @BORDER; }
 
 QWidget#colorField { background: @CONTROL; border: 1px solid @CONTROL_BORDER; border-radius: 6px; }
 QWidget#colorField[fieldDisabled="true"] { background: @CONTROL_DISABLED; border-color: @BORDER; }

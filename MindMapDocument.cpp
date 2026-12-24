@@ -37,8 +37,7 @@ void setError(QString* error, const QString& message) {
 }
 
 bool sameBackground(const CanvasBackground& a, const CanvasBackground& b) {
-    return a.type == b.type && a.imageName == b.imageName && a.imageFormat == b.imageFormat
-        && a.imageData == b.imageData && a.crop == b.crop;
+    return a == b;
 }
 
 QJsonObject serializeBackground(const CanvasBackground& background) {

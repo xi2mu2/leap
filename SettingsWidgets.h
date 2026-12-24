@@ -14,7 +14,9 @@
 
 #include <QAbstractButton>
 #include <QColor>
+#include <QImage>
 #include <QPixmap>
+#include <QRectF>
 #include <QVariant>
 #include <QVector>
 #include <QWidget>
@@ -149,3 +151,9 @@ private:
 QPixmap makeThemeThumbnail(const QSize& size, bool dark, bool system, qreal dpr = 1.0);
 // 画布背景默认卡片的缩略图：一块跟随主题的纯色画布（浅色白 / 深色 #1e1e1e）。
 QPixmap makeCanvasBackgroundThumbnail(const QSize& size, bool dark, qreal dpr = 1.0);
+// 画布背景「图片」卡片还没有图片时的占位缩略图（一个加号）。
+QPixmap makeCanvasImagePlaceholderThumbnail(const QSize& size, bool dark, qreal dpr = 1.0);
+// 画布背景「图片」卡片的缩略图：按 crop 显示图片，超出原图的区域露出画布底色
+// （浅色白 / 深色 #1e1e1e），与画布上实际看到的效果一致。
+QPixmap makeCanvasBackgroundImageThumbnail(const QImage& image, const QRectF& crop,
+                                           const QSize& size, bool dark, qreal dpr = 1.0);

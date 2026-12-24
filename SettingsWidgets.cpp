@@ -716,3 +716,77 @@ QPixmap makeCanvasBackgroundThumbnail(const QSize& size, bool dark, qreal dpr) {
     painter.drawRoundedRect(frame, 5, 5);
     return pixmap;
 }
+
+QPixmap makeCanvasImagePlaceholderThumbnail(const QSize& size, bool dark, qreal dpr) {
+    const int w = qMax(16, size.width());
+    const int h = qMax(12, size.height());
+    const qreal ratio = dpr > 0 ? dpr : 1.0;
+
+    QPixmap pixmap(qRound(w * ratio), qRound(h * ratio));
+    pixmap.setDevicePixelRatio(ratio);
+    pixmap.fill(Qt::transparent);
+
+    QPainter painter(&pixmap);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+
+    const QRectF frame(0.5, 0.5, w - 1.0, h - 1.0);
+    const QColor fill = dark ? QColor("#2d333b") : QColor("#f1f3f4");
+    const QColor border = dark ? QColor("#4b5563") : QColor("#cbd5e1");
+    painter.setPen(QPen(border, 1.0));
+    painter.setBrush(fill);
+    painter.drawRoundedRect(frame, 5, 5);
+
+    const QColor plusColor = dark ? QColor("#94a3b8") : QColor("#64748b");
+    QPen plusPen(plusColor, 1.6, Qt::SolidLine, Qt::RoundCap);
+    painter.setPen(plusPen);
+    const QPointF center(w / 2.0, h / 2.0);
+    const qreal arm = qMin(w, h) * 0.16;
+    painter.drawLine(QPointF(center.x() - arm, center.y()),
+                     QPointF(center.x() + arm, center.y()));
+    painter.drawLine(QPointF(center.x(), center.y() - arm),
+                     QPointF(center.x(), center.y() + arm));
+    return pixmap;
+}
+
+QPixmap makeCanvasBackgroundImageThumbnail(const QImage& image, const QRectF& crop,
+                                           const QSize& size, bool dark, qreal dpr) {
+    const qreal ratio = dpr > 0 ? dpr : 1.0;
+    const int w = qMax(1, qRound(size.width() * ratio));
+    const int h = qMax(1, qRound(size.height() * ratio));
+
+    QImage canvas(w, h, QImage::Format_ARGB32_Premultiplied);
+    // 底色与画布上的主题底色一致：裁剪区域大于原图时露出它。
+    canvas.fill(dark ? QColor(30, 30, 30) : QColor(Qt::white));
+
+    if (!image.isNull() && image.width() > 0 && image.height() > 0) {
+        QRectF visible = crop;
+        if (visible.width() <= 0 || visible.height() <= 0) visible = QRectF(0, 0, 1, 1);
+        // 缩略图保持裁剪区域的中心内容铺满卡片：按卡片比例裁掉多出来的一边，
+        // 这样裁剪区域超出原图的部分仍然会露出主题底色。
+        const qreal iconAspect = qreal(w) / h;
+        const qreal cropAspect = visible.width() * image.width()
+            / (visible.height() * image.height());
+        if (cropAspect > iconAspect) {
+            const qreal newWidth = visible.height() * image.height() * iconAspect / image.width();
+            visible.setX(visible.center().x() - newWidth / 2.0);
+            visible.setWidth(newWidth);
+        } else if (cropAspect < iconAspect) {
+            const qreal newHeight = visible.width() * image.width() / iconAspect / image.height();
+            visible.setY(visible.center().y() - newHeight / 2.0);
+            visible.setHeight(newHeight);
+        }
+        const QRectF cropPixels(visible.x() * image.width(), visible.y() * image.height(),
+                                visible.width() * image.width(), visible.height() * image.height());
+        const qreal s = w / cropPixels.width();
+        const QPointF imageTopLeft(-cropPixels.left() * s, -cropPixels.top() * s);
+        const QSizeF imageScaled(image.width() * s, image.height() * s);
+        QPainter painter(&canvas);
+        painter.setRenderHint(QPainter::SmoothPixmapTransform);
+        painter.drawImage(QRectF(imageTopLeft, imageScaled), image,
+                          QRectF(QPointF(0, 0), QSizeF(image.size())));
+    }
+
+    QPixmap pixmap = QPixmap::fromImage(canvas);
+    pixmap.setDevicePixelRatio(ratio);
+    return pixmap;
+}
