@@ -3437,8 +3437,12 @@ bool MainWindow::appendImportedCanvas(const QJsonObject& rootJson, const QString
     // 导入文件只提供画布名（不含扩展名）；空名回退到固定名称，重名由文档自动编号。
     QString baseName = QFileInfo(sourceFileName).completeBaseName().trimmed();
     if (baseName.isEmpty()) baseName = QStringLiteral("导入的画布");
+    // 导入的新画布同样算“新建画布”：统一开关打开时继承当前画布的背景。
+    const CanvasBackground inherited =
+        CanvasBackgroundController::backgroundForNewCanvas(*m_document);
     const QString newId = m_document->addCanvas(baseName);
     if (newId.isEmpty()) return false;
+    m_document->setCanvasBackground(newId, inherited);
 
     // addCanvas 创建的是空根画布；在激活前把导入内容写进这张新画布。原画布及
     // 其撤销栈完全不动，导入也不会清空当前文档路径（保存时随当前文档一起写入）。

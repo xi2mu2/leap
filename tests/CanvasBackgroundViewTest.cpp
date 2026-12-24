@@ -42,7 +42,12 @@ CanvasBackground imageBackground(const QImage& image, const QRectF& crop = QRect
 }
 
 QColor pixelAt(MindMapView& view, const QPoint& point) {
-    return view.viewport()->grab().toImage().pixelColor(point);
+    // 取视口截图（物理像素）；把逻辑坐标按截图 DPR 换算到设备像素再取样。
+    const QImage image = view.viewport()->grab().toImage();
+    const qreal dpr = image.devicePixelRatio();
+    const QPoint devicePoint(qRound(point.x() * dpr), qRound(point.y() * dpr));
+    return image.pixelColor(qMin(devicePoint.x(), image.width() - 1),
+                            qMin(devicePoint.y(), image.height() - 1));
 }
 
 bool closeTo(const QColor& color, int r, int g, int b, int tolerance = 30) {
