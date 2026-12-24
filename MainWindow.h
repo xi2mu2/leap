@@ -145,6 +145,8 @@ private:
     void onDuplicateCanvas(const QString& id);
     void onDeleteCanvas(const QString& id);
     void onMoveCanvas(const QString& id, int targetIndex);
+    // 把文档里每张画布的背景同步到对应已加载视图。
+    void applyCanvasBackgroundToViews();
     // 专注模式：全屏并隐藏顶部/底部工具栏与插件侧边栏，右下角保留退出按钮。
     void enterFocusMode();
     void exitFocusMode();

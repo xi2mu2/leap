@@ -19,6 +19,7 @@ bool UiColors::s_isDark = false;
 #include "MindMapDocument.h"
 #include "CanvasWorkspace.h"
 #include "CanvasBar.h"
+#include "CanvasBackgroundController.h"
 #include "FocusExitButton.h"
 #include "LoadingOverlay.h"
 #include "PerformanceMetrics.h"
@@ -942,9 +943,13 @@ void MainWindow::onAddCanvas() {
     if (!m_document || !m_workspace || m_loading) return;
     const bool wasDirty = m_document->isDirty();
     const QString previousCurrentId = m_document->currentCanvasId();
+    // 统一开关打开时，新画布继承创建前当前画布的背景；关闭时用默认背景。
+    const CanvasBackground inherited =
+        CanvasBackgroundController::backgroundForNewCanvas(*m_document);
     // 底部“+”按钮：新画布始终追加到列表末尾，不插在当前画布之后。
     const QString id = m_document->appendCanvas();
     if (id.isEmpty()) return;
+    m_document->setCanvasBackground(id, inherited);
     if (!activateCanvasWithOverlay(id, QStringLiteral("正在载入画布"))) {
         // 新画布无法创建运行时时回滚，避免底栏高亮与可见画布不一致。
         m_document->removeCanvas(id);
@@ -1419,6 +1424,9 @@ void MainWindow::onCanvasViewCreated(MindMapView* view) {
 
     // 新视图默认是浅色画布样式；按当前主题补一遍，之后主题切换会走 applyTheme()。
     applyCanvasViewTheme(view, UiColors::isDarkMode());
+    // 每张画布各自保存的背景（图片/默认）随视图创建一起同步。
+    if (m_document) view->setCanvasBackground(
+        m_document->canvasBackground(m_document->currentCanvasId()));
 }
 
 // 当前画布指针的同步中心：所有 m_scene/m_view/m_undoStack 的读取都依赖这里。
@@ -1465,6 +1473,10 @@ void MainWindow::bindCurrentCanvas() {
     updateZoomLabel();
     updateAddLinkButtonState();
     updateFloatingEditToolbar();
+    // 当前视图同步它那张画布的背景（切画布与打开文档后立即生效）。
+    if (m_view && m_document) {
+        m_view->setCanvasBackground(m_document->canvasBackground(m_document->currentCanvasId()));
+    }
 
     // 记录绑定时的当前画布 id；currentCanvasChanged 用它判断是否真的切换。
     m_boundCanvasId = m_document ? m_document->currentCanvasId() : QString();
@@ -2132,6 +2144,11 @@ void MainWindow::onSettings() {
 void MainWindow::openSettingsAtPage(const QString& pageId) {
     MindMapNode* root = findRoot();
     if (!root) return;
+    if (!m_document) return;
+    // 背景设置即时生效；取消时按这里的快照恢复（含文档脏状态）。
+    const QVector<CanvasBackground> backgroundSnapshot = m_document->canvasBackgroundsSnapshot();
+    const bool unifiedSnapshot = m_document->backgroundUnified();
+    const bool dirtySnapshot = m_document->isDirty();
     MindMapSettingsDialog dialog(
         root,
         m_pluginManager ? m_pluginManager->records() : QList<PluginLoadRecord>(),
@@ -2246,8 +2263,50 @@ void MainWindow::openSettingsAtPage(const QString& pageId) {
         MindMapRelationshipItem::loadStylePreferences();
         MindMapRelationshipItem::refreshAllAppearance();
     });
+    // 画布背景即时生效：写进文档、刷新已加载视图，标题/脏点跟着更新。
+    connect(&dialog, &MindMapSettingsDialog::canvasBackgroundChanged, this,
+            [this](const CanvasBackground& background, bool unifyToAll) {
+        if (!m_document) return;
+        if (unifyToAll) {
+            m_document->applyBackgroundToAllCanvases(background);
+        } else {
+            m_document->setCanvasBackground(m_document->currentCanvasId(), background);
+        }
+        applyCanvasBackgroundToViews();
+        updateTitle();
+    });
+    connect(&dialog, &MindMapSettingsDialog::backgroundUnificationChanged, this,
+            [this](bool unified) {
+        if (!m_document) return;
+        m_document->setBackgroundUnified(unified);
+        if (unified) {
+            // 打开统一：把当前画布的背景立刻套到所有画布。
+            m_document->applyBackgroundToAllCanvases(
+                m_document->canvasBackground(m_document->currentCanvasId()));
+        }
+        applyCanvasBackgroundToViews();
+        updateTitle();
+    });
     dialog.setCurrentPageById(pageId);
-    dialog.exec();
+    const int result = dialog.exec();
+    if (result != QDialog::Accepted) {
+        CanvasBackgroundController::rollback(*m_document, backgroundSnapshot, unifiedSnapshot,
+                                            dirtySnapshot);
+        applyCanvasBackgroundToViews();
+        updateTitle();
+    }
+}
+
+// 把文档里每张画布的背景同步到对应已加载视图（含隐藏画布）。
+void MainWindow::applyCanvasBackgroundToViews() {
+    if (!m_document || !m_workspace) return;
+    QVector<CanvasBackgroundController::ViewEntry> entries;
+    const auto loaded = m_workspace->loadedViewEntries();
+    entries.reserve(loaded.size());
+    for (const auto& entry : loaded) {
+        entries.append({entry.first, entry.second});
+    }
+    CanvasBackgroundController::applyAll(*m_document, entries);
 }
 
 // 【新增】对齐方式辅助函数

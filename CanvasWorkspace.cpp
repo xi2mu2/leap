@@ -474,6 +474,15 @@ QVector<MindMapView*> CanvasWorkspace::loadedViews() const {
     return views;
 }
 
+QVector<QPair<QString, MindMapView*>> CanvasWorkspace::loadedViewEntries() const {
+    QVector<QPair<QString, MindMapView*>> entries;
+    entries.reserve(m_runtimes.size());
+    for (Runtime* rt : m_runtimes) {
+        if (rt && rt->view) entries.append({rt->id, rt->view});
+    }
+    return entries;
+}
+
 bool CanvasWorkspace::applyStylesToLoadedCanvas(const QString& id, const MindMapLevelStyles& styles) {
     Runtime* rt = runtime(id);
     if (!rt || !rt->scene) return false;

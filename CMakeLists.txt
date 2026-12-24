@@ -143,6 +143,8 @@ add_executable(leap WIN32
     CanvasBackgroundImage.h
     CanvasBackgroundCropDialog.cpp
     CanvasBackgroundCropDialog.h
+    CanvasBackgroundController.cpp
+    CanvasBackgroundController.h
     CanvasWorkspace.cpp
     CanvasWorkspace.h
     CanvasBar.cpp
@@ -482,6 +484,17 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME mindmap_canvas_background_settings_test COMMAND mindmap_canvas_background_settings_test)
     set_tests_properties(mindmap_canvas_background_settings_test PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+    # 画布背景 MainWindow 接线：文档背景同步到视图、统一继承、取消回滚、打开文档显示背景。
+    add_executable(mindmap_canvas_background_window_test
+        tests/CanvasBackgroundMainWindowTest.cpp ${LEAP_CACHE_TEST_SOURCES})
+    target_include_directories(mindmap_canvas_background_window_test PRIVATE "${CMAKE_SOURCE_DIR}" "${CMAKE_SOURCE_DIR}/libs" "${LEAP_GENERATED_DIR}")
+    target_link_libraries(mindmap_canvas_background_window_test PRIVATE ${LEAP_MAIN_TEST_LINK_LIBS})
+    if(WIN32)
+        target_link_libraries(mindmap_canvas_background_window_test PRIVATE dwmapi bcrypt)
+    endif()
+    add_test(NAME mindmap_canvas_background_window_test COMMAND mindmap_canvas_background_window_test)
+    set_tests_properties(mindmap_canvas_background_window_test PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
     # 专注模式退出按钮：50% 静态、靠近 100%、离开慢速淡回。
     add_executable(mindmap_focus_exit_button_test
