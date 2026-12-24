@@ -2136,6 +2136,8 @@ void MainWindow::openSettingsAtPage(const QString& pageId) {
         root,
         m_pluginManager ? m_pluginManager->records() : QList<PluginLoadRecord>(),
         m_pluginManager ? m_pluginManager->settingsPages() : QList<PluginSettingsPage>(),
+        m_document,
+        m_view && m_view->viewport() ? m_view->viewport()->size() : QSize(),
         this);
     connect(&dialog, &MindMapSettingsDialog::themeChanged, this, [this](bool dark) {
         UiColors::setDarkMode(dark);

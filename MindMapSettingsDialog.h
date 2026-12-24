@@ -4,14 +4,17 @@
 // 只用到 PluginLoadRecord 这个纯数据结构，不调用 PluginManager 的任何函数，
 // 因此设置窗口不依赖插件加载器的实现（也不需要在预览工具里链接它）。
 #include "PluginManager.h"
+#include "CanvasBackground.h"
 // 「软件更新」页是设置窗口里的一页，类型在 leap::update 里。
 #include "update/UpdatePage.h"
 
 #include <QDialog>
+#include <QSize>
 #include <QString>
 #include <QVector>
 
 class MindMapNode;
+class MindMapDocument;
 class ColorField;
 class SegmentedControl;
 class StylePreviewWidget;
@@ -40,6 +43,8 @@ public:
     explicit MindMapSettingsDialog(MindMapNode* root,
                                    const QList<PluginLoadRecord>& plugins = QList<PluginLoadRecord>(),
                                    const QList<PluginSettingsPage>& pluginPages = QList<PluginSettingsPage>(),
+                                   MindMapDocument* document = nullptr,
+                                   const QSize& canvasViewportSize = QSize(),
                                    QWidget* parent = nullptr);
     ~MindMapSettingsDialog() override;
 
@@ -63,6 +68,10 @@ signals:
     void miniMapModeChanged();
     // 连线外观（颜色/线宽/线型）变化，立刻刷新画布上的所有连线。
     void relationshipStyleChanged();
+    // 画布背景变化：目标背景 + 是否同时应用到所有画布（即时生效）。
+    void canvasBackgroundChanged(const CanvasBackground& background, bool unifyToAll);
+    // 「统一到所有画布」开关变化（即时生效）。
+    void backgroundUnificationChanged(bool unified);
 
 protected:
     void showEvent(QShowEvent* event) override;
@@ -87,6 +96,9 @@ private:
     QWidget* buildRelationshipPage();
     QWidget* buildRainbowCard(QWidget* page);
     QWidget* buildThemePage();
+    // 画布背景卡片：默认缩略图、选择/重新裁剪/移除图片、统一开关。
+    QWidget* buildCanvasBackgroundCard(QWidget* page);
+    void refreshCanvasBackgroundControls();
     QWidget* buildOperationPage();
     QWidget* buildPluginsPage();
     // 软件更新页：直接复用 leap::update::UpdatePage，这里只负责把它接进分页表。
@@ -222,6 +234,17 @@ private:
     QToolButton* m_themeDark = nullptr;
     QToolButton* m_themeSystem = nullptr;
     ToggleSwitch* m_framelessWindowToggle = nullptr;
+
+    // 主题页 —— 画布背景
+    MindMapDocument* m_document = nullptr;
+    QSize m_canvasViewportSize;
+    QToolButton* m_backgroundDefault = nullptr;
+    QToolButton* m_backgroundChoose = nullptr;
+    QToolButton* m_backgroundCrop = nullptr;
+    QToolButton* m_backgroundRemove = nullptr;
+    QLabel* m_backgroundPreview = nullptr;
+    QLabel* m_backgroundName = nullptr;
+    ToggleSwitch* m_backgroundUnifiedToggle = nullptr;
 
     // 操作页
     QDoubleSpinBox* m_viewportMoveDuration = nullptr;
