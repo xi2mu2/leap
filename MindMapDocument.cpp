@@ -3,6 +3,7 @@
 #include "MindMapNode.h"
 
 #include <QFile>
+#include <QImage>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonParseError>
@@ -33,6 +34,71 @@ QJsonObject serializeDefaultTree() {
 
 void setError(QString* error, const QString& message) {
     if (error) *error = message;
+}
+
+bool sameBackground(const CanvasBackground& a, const CanvasBackground& b) {
+    return a.type == b.type && a.imageName == b.imageName && a.imageFormat == b.imageFormat
+        && a.imageData == b.imageData && a.crop == b.crop;
+}
+
+QJsonObject serializeBackground(const CanvasBackground& background) {
+    QJsonObject object;
+    if (!background.isImage()) {
+        object["type"] = QStringLiteral("default");
+        return object;
+    }
+    object["type"] = QStringLiteral("image");
+    object["name"] = background.imageName;
+    object["format"] = background.imageFormat;
+    object["data"] = QString::fromLatin1(background.imageData.toBase64());
+    QJsonArray crop;
+    crop.append(background.crop.x());
+    crop.append(background.crop.y());
+    crop.append(background.crop.width());
+    crop.append(background.crop.height());
+    object["crop"] = crop;
+    return object;
+}
+
+// 坏数据（未知 type、空/坏 base64、解不出图、非法 crop）不导致打开失败：
+// 只回退到默认或整图。严格 base64 校验：忽略非法字符会让坏数据蒙混过关。
+CanvasBackground parseBackground(const QJsonValue& value) {
+    CanvasBackground background;
+    if (!value.isObject()) return background;
+    const QJsonObject object = value.toObject();
+    if (object.value("type").toString() != QLatin1String("image")) return background;
+
+    const QByteArray encoded = object.value("data").toString().toLatin1();
+    const auto decoded = QByteArray::fromBase64Encoding(
+        encoded, QByteArray::AbortOnBase64DecodingErrors);
+    if (decoded.decodingStatus != QByteArray::Base64DecodingStatus::Ok) return background;
+    const QByteArray data = decoded.decoded;
+    if (data.isEmpty()) return background;
+    // 只有真正能解码成图片的数据才算图片背景；否则按默认背景打开。
+    if (QImage::fromData(data).isNull()) return background;
+
+    CanvasBackground parsed;
+    parsed.type = CanvasBackground::Type::Image;
+    parsed.imageName = object.value("name").toString();
+    parsed.imageFormat = object.value("format").toString();
+    if (parsed.imageFormat.isEmpty()) parsed.imageFormat = QStringLiteral("png");
+    parsed.imageData = data;
+
+    const QJsonValue cropValue = object.value("crop");
+    if (cropValue.isArray()) {
+        const QJsonArray crop = cropValue.toArray();
+        if (crop.size() == 4) {
+            const double x = crop.at(0).toDouble(-1);
+            const double y = crop.at(1).toDouble(-1);
+            const double w = crop.at(2).toDouble(-1);
+            const double h = crop.at(3).toDouble(-1);
+            const QRectF rect(x, y, w, h);
+            const bool valid = w > 0 && h > 0 && x >= 0 && y >= 0
+                && x + w <= 1.0 + 1e-9 && y + h <= 1.0 + 1e-9;
+            if (valid) parsed.crop = rect;
+        }
+    }
+    return parsed;
 }
 
 } // namespace
@@ -157,6 +223,7 @@ bool MindMapDocument::loadFromFile(const QString& path, MindMapDocument* out, QS
             const QString name = canvasObject.value("name").toString();
             canvas.name = name.isEmpty() ? kDefaultCanvasName : name;
             canvas.root = rootValue.toObject();
+            canvas.background = parseBackground(canvasObject.value("background"));
             canvases.append(canvas);
         }
         const QJsonValue activeValue = doc.value("activeCanvasId");
@@ -165,6 +232,7 @@ bool MindMapDocument::loadFromFile(const QString& path, MindMapDocument* out, QS
             return false;
         }
         currentId = activeValue.toString();
+        parsed.m_backgroundUnified = doc.value("backgroundUnified").toBool(true);
         bool activeFound = false;
         for (const CanvasData& canvas : canvases) {
             if (canvas.id == currentId) {
@@ -223,6 +291,7 @@ bool MindMapDocument::saveToFile(const QString& path, QString* error) const {
         canvasObject["id"] = canvas.id;
         canvasObject["name"] = canvas.name;
         canvasObject["root"] = canvas.root;
+        canvasObject["background"] = serializeBackground(canvas.background);
         canvasesArray.append(canvasObject);
     }
 
@@ -230,6 +299,7 @@ bool MindMapDocument::saveToFile(const QString& path, QString* error) const {
     doc["format"] = QString::fromLatin1(MindMapIO::FILE_FORMAT);
     doc["version"] = MindMapIO::CURRENT_VERSION;
     doc["activeCanvasId"] = m_currentCanvasId;
+    doc["backgroundUnified"] = m_backgroundUnified;
     doc["canvases"] = canvasesArray;
 
     const QByteArray data = QJsonDocument(doc).toJson(QJsonDocument::Indented);
@@ -322,6 +392,7 @@ QString MindMapDocument::duplicateCanvas(const QString& id) {
     copy.id = newCanvasId();
     copy.name = nextCanvasName(m_canvases.at(sourceIndex).name + QLatin1Char(' ') + kCanvasCopySuffix);
     copy.root = m_canvases.at(sourceIndex).root;
+    copy.background = m_canvases.at(sourceIndex).background;
     m_canvases.insert(sourceIndex + 1, copy);
     m_currentCanvasId = copy.id;
     m_dirty = true;
@@ -358,6 +429,58 @@ bool MindMapDocument::setCanvasRoot(const QString& id, const QJsonObject& root) 
     if (index < 0) return false;
     if (!MindMapIO::isValidRootJson(root)) return false;
     m_canvases[index].root = root;
+    return true;
+}
+
+const CanvasBackground& MindMapDocument::canvasBackground(const QString& id) const {
+    static const CanvasBackground defaultBackground;
+    const int index = indexOf(id);
+    return index < 0 ? defaultBackground : m_canvases.at(index).background;
+}
+
+bool MindMapDocument::setCanvasBackground(const QString& id, const CanvasBackground& background) {
+    const int index = indexOf(id);
+    if (index < 0) return false;
+    if (sameBackground(m_canvases.at(index).background, background)) return true;
+    m_canvases[index].background = background;
+    m_dirty = true;
+    return true;
+}
+
+bool MindMapDocument::setBackgroundUnified(bool unified) {
+    if (m_backgroundUnified == unified) return true;
+    m_backgroundUnified = unified;
+    m_dirty = true;
+    return true;
+}
+
+bool MindMapDocument::applyBackgroundToAllCanvases(const CanvasBackground& background) {
+    bool changed = false;
+    for (CanvasData& canvas : m_canvases) {
+        if (sameBackground(canvas.background, background)) continue;
+        canvas.background = background;
+        changed = true;
+    }
+    if (changed) m_dirty = true;
+    return true;
+}
+
+QVector<CanvasBackground> MindMapDocument::canvasBackgroundsSnapshot() const {
+    QVector<CanvasBackground> backgrounds;
+    backgrounds.reserve(m_canvases.size());
+    for (const CanvasData& canvas : m_canvases) backgrounds.append(canvas.background);
+    return backgrounds;
+}
+
+bool MindMapDocument::restoreCanvasBackgrounds(const QVector<CanvasBackground>& backgrounds) {
+    if (backgrounds.size() != m_canvases.size()) return false;
+    bool changed = false;
+    for (int i = 0; i < m_canvases.size(); ++i) {
+        if (sameBackground(m_canvases.at(i).background, backgrounds.at(i))) continue;
+        m_canvases[i].background = backgrounds.at(i);
+        changed = true;
+    }
+    if (changed) m_dirty = true;
     return true;
 }
 

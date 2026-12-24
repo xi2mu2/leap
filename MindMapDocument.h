@@ -1,15 +1,18 @@
 #pragma once
 
+#include "CanvasBackground.h"
+
 #include <QJsonObject>
 #include <QString>
 #include <QVector>
 #include <functional>
 
-// 一张画布的持久化数据：稳定 id、显示名与单根导图 JSON。
+// 一张画布的持久化数据：稳定 id、显示名、单根导图 JSON 与背景设置。
 struct CanvasData {
     QString id;
     QString name;
     QJsonObject root;
+    CanvasBackground background;
 };
 
 // 一个 .leap 文档包含至少一张画布。画布列表、名称与活动画布都在这里，
@@ -55,6 +58,18 @@ public:
     // 回写运行时最新 root JSON；仅节点内容变化，不置文档脏。
     bool setCanvasRoot(const QString& id, const QJsonObject& root);
 
+    // 画布背景：未知 id 返回默认背景；值不变时不置脏。
+    const CanvasBackground& canvasBackground(const QString& id) const;
+    bool setCanvasBackground(const QString& id, const CanvasBackground& background);
+    // 「统一到所有画布」开关：随文档保存，默认开启；值不变时不置脏。
+    bool backgroundUnified() const { return m_backgroundUnified; }
+    bool setBackgroundUnified(bool unified);
+    // 把同一背景应用到所有画布；任一变化就置脏。
+    bool applyBackgroundToAllCanvases(const CanvasBackground& background);
+    // 打开设置时拍快照，取消时恢复；数量不一致时返回 false。
+    QVector<CanvasBackground> canvasBackgroundsSnapshot() const;
+    bool restoreCanvasBackgrounds(const QVector<CanvasBackground>& backgrounds);
+
     // 仅画布列表/名称/顺序发生过未保存变更；节点编辑脏状态由上层撤销栈管理。
     bool isDirty() const;
     void setFileDirty(bool dirty);
@@ -72,4 +87,5 @@ private:
     QString m_currentCanvasId;
     QString m_filePath;
     bool m_dirty = false;
+    bool m_backgroundUnified = true;
 };

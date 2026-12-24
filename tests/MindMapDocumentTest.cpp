@@ -12,7 +12,9 @@
 #include "../MindMapNode.h"
 
 #include <QApplication>
+#include <QBuffer>
 #include <QDebug>
+#include <QImage>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -1209,10 +1211,123 @@ static int saveFailureChecks() {
     return 0;
 }
 
+// 真实可解码的小 PNG 字节：背景序列化解析会用 QImage 校验图片有效性。
+QByteArray tinyPngBytes() {
+    QImage image(4, 4, QImage::Format_ARGB32);
+    image.fill(QColor(10, 20, 30));
+    QByteArray bytes;
+    QBuffer buffer(&bytes);
+    buffer.open(QIODevice::WriteOnly);
+    image.save(&buffer, "PNG");
+    return bytes;
+}
+
+// 画布背景：默认/图片(带 crop)往返；缺失键、未知 type、坏 base64、非法 crop 均按默认处理。
+static int canvasBackgroundChecks() {
+    MindMapDocument document = MindMapDocument::createNew();
+    const QString id = document.currentCanvasId();
+    CHECK(document.canvasBackground(id).type == CanvasBackground::Type::Default);
+    CHECK(document.backgroundUnified()); // 默认统一开启
+    CHECK(document.canvasBackground(QStringLiteral("missing")).type
+          == CanvasBackground::Type::Default);
+
+    CanvasBackground image;
+    image.type = CanvasBackground::Type::Image;
+    image.imageName = QStringLiteral("bg.png");
+    image.imageFormat = QStringLiteral("png");
+    image.imageData = tinyPngBytes();
+    image.crop = QRectF(0.1, 0.2, 0.5, 0.6);
+    CHECK(document.setCanvasBackground(id, image));
+    CHECK(document.canvasBackground(id).isImage());
+    CHECK(document.canvasBackground(id).crop == QRectF(0.1, 0.2, 0.5, 0.6));
+    CHECK(document.isDirty());
+
+    // 同值不重复置脏。
+    document.markClean();
+    CHECK(document.setCanvasBackground(id, image));
+    CHECK(!document.isDirty());
+    CHECK(!document.setCanvasBackground(QStringLiteral("missing"), image));
+
+    // 复制画布带背景。
+    const QString copyId = document.duplicateCanvas(id);
+    CHECK(document.canvasBackground(copyId).imageData == image.imageData);
+    CHECK(document.canvasBackground(copyId).crop == image.crop);
+
+    // 未知 type / 空 data 的图片背景按默认处理。
+    CanvasBackground unknown;
+    unknown.type = static_cast<CanvasBackground::Type>(99);
+    unknown.imageData = image.imageData;
+    CHECK(!unknown.isImage());
+    CanvasBackground noData;
+    noData.type = CanvasBackground::Type::Image;
+    CHECK(!noData.isImage());
+
+    // 保存/重开往返：背景、crop 与统一开关保留。
+    QTemporaryDir dir;
+    CHECK(dir.isValid());
+    const QString path = dir.filePath("bg.leap");
+    QString error;
+    document.setBackgroundUnified(false);
+    CHECK(!document.backgroundUnified());
+    CHECK(document.saveToFile(path, &error));
+    MindMapDocument loaded;
+    CHECK(MindMapDocument::loadFromFile(path, &loaded, &error));
+    CHECK(loaded.canvasBackground(id).imageData == image.imageData);
+    CHECK(loaded.canvasBackground(id).crop == image.crop);
+    CHECK(loaded.canvasBackground(id).imageName == image.imageName);
+    CHECK(loaded.canvasBackground(id).imageFormat == image.imageFormat);
+    CHECK(!loaded.backgroundUnified());
+
+    // 快照/恢复：恢复后回到旧值并置脏。
+    const QVector<CanvasBackground> snapshot = document.canvasBackgroundsSnapshot();
+    CHECK(snapshot.size() == document.canvases().size());
+    CanvasBackground other;
+    other.type = CanvasBackground::Type::Image;
+    other.imageData = tinyPngBytes();
+    other.imageFormat = QStringLiteral("png");
+    CHECK(document.applyBackgroundToAllCanvases(other));
+    CHECK(document.canvasBackground(id).imageData == other.imageData);
+    CHECK(document.restoreCanvasBackgrounds(snapshot));
+    CHECK(document.canvasBackground(id).imageData == image.imageData);
+    CHECK(!document.restoreCanvasBackgrounds(QVector<CanvasBackground>()));
+
+    // 坏数据：未知 type、坏 base64、非法 crop 都回退到默认背景，不影响打开。
+    QJsonObject doc = readJsonObject(path);
+    QJsonArray canvases = doc.value("canvases").toArray();
+    QJsonObject first = canvases.at(0).toObject();
+    first["background"] = QJsonObject{{"type", "image"}, {"data", "@@@not-base64@@@"}};
+    canvases[0] = first;
+    doc["canvases"] = canvases;
+    CHECK(writeJson(path, doc));
+    CHECK(MindMapDocument::loadFromFile(path, &loaded, &error));
+    CHECK(loaded.canvasBackground(id).type == CanvasBackground::Type::Default);
+
+    // crop 非法（w <= 0）回退整图，但图片仍保留。
+    QJsonObject badCrop = readJsonObject(path);
+    QJsonArray canvases2 = badCrop.value("canvases").toArray();
+    QJsonObject first2 = canvases2.at(0).toObject();
+    first2["background"] = QJsonObject{
+        {"type", "image"}, {"format", "png"}, {"data", QString::fromLatin1(tinyPngBytes().toBase64())},
+        {"crop", QJsonArray{0.2, 0.2, 0, 0.5}}};
+    canvases2[0] = first2;
+    badCrop["canvases"] = canvases2;
+    CHECK(writeJson(path, badCrop));
+    CHECK(MindMapDocument::loadFromFile(path, &loaded, &error));
+    CHECK(loaded.canvasBackground(id).crop == QRectF(0, 0, 1, 1));
+    CHECK(loaded.canvasBackground(id).imageData == tinyPngBytes());
+
+    // 旧文件（无 backgroundUnified 键）默认统一开启。
+    QJsonObject noUnified = readJsonObject(path);
+    noUnified.remove(QStringLiteral("backgroundUnified"));
+    CHECK(writeJson(path, noUnified));
+    CHECK(MindMapDocument::loadFromFile(path, &loaded, &error));
+    CHECK(loaded.backgroundUnified());
+    return 0;
+}
+
 } // namespace
 
-int main(int argc, char** argv) {
-    QApplication app(argc, argv);
+int main(int argc, char** argv) {    QApplication app(argc, argv);
     CHECK(versionChecks() == 0);
     CHECK(defaultTreeChecks() == 0);
     CHECK(addCanvasChecks() == 0);
@@ -1228,6 +1343,7 @@ int main(int argc, char** argv) {
     CHECK(loadProgressChecks() == 0);
     CHECK(loadFailureChecks() == 0);
     CHECK(saveFailureChecks() == 0);
+    CHECK(canvasBackgroundChecks() == 0);
     qInfo() << "MindMapDocument checks passed";
     return 0;
 }

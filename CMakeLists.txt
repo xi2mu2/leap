@@ -137,6 +137,7 @@ add_executable(leap WIN32
     MindMapIO.h
     MindMapDocument.cpp
     MindMapDocument.h
+    CanvasBackground.h
     CanvasWorkspace.cpp
     CanvasWorkspace.h
     CanvasBar.cpp
