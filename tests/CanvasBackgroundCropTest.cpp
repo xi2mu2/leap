@@ -45,11 +45,25 @@ int backgroundCropMathChecks() {
     CHECK(qAbs(zoomed.center().x() - 0.5) < 1e-6);
     CHECK(qAbs(zoomed.center().y() - 0.5) < 1e-6);
 
-    // 缩放小于 1 按 1 处理：不低于铺满所需的最小缩放。
+    // 缩小到 25%（刚好铺满的 25%）：裁剪区域是铺满时的 4 倍，可能超出原图，居中。
     const QRectF minZoom = backgroundCropFromView(QSizeF(1600, 900), QSizeF(1600, 1200),
                                                    0.25, QPointF(0.5, 0.5));
-    CHECK(qAbs(minZoom.width() - 0.75) < 1e-6);
-    CHECK(qAbs(minZoom.height() - 1.0) < 1e-6);
+    CHECK(qAbs(minZoom.width() - 3.0) < 1e-6);
+    CHECK(qAbs(minZoom.height() - 4.0) < 1e-6);
+    CHECK(qAbs(minZoom.center().x() - 0.5) < 1e-6);
+    CHECK(qAbs(minZoom.center().y() - 0.5) < 1e-6);
+
+    // 低于 25% 按 25% 处理。
+    const QRectF belowMin = backgroundCropFromView(QSizeF(1600, 900), QSizeF(1600, 1200),
+                                                    0.01, QPointF(0.5, 0.5));
+    CHECK(qAbs(belowMin.width() - minZoom.width()) < 1e-6);
+    CHECK(qAbs(belowMin.height() - minZoom.height()) < 1e-6);
+
+    // 裁剪区域比原图大时图片保持居中，拖动不会把它挪走。
+    const QRectF minDragged = backgroundCropFromView(QSizeF(1600, 900), QSizeF(1600, 1200),
+                                                      0.25, QPointF(9.0, 9.0));
+    CHECK(qAbs(minDragged.center().x() - 0.5) < 1e-6);
+    CHECK(qAbs(minDragged.center().y() - 0.5) < 1e-6);
 
     // 拖动到极限也绝不会让裁剪框露出原图之外：结果始终在 [0,1] 内、尺寸有效。
     const QRectF dragged = backgroundCropFromView(QSizeF(1600, 900), QSizeF(1600, 1200),
@@ -64,6 +78,21 @@ int backgroundImageNormalizeChecks() {
     QTemporaryDir dir;
     CHECK(dir.isValid());
     QString error;
+
+    // JPEG 读取与写入：需要 Qt 的 JPEG 图片插件（构建目录已部署 qjpeg.dll）。
+    // 不透明 JPG 存为 JPG，长度合法。
+    QImage jpgSource(120, 80, QImage::Format_RGB32);
+    jpgSource.fill(QColor(30, 60, 90));
+    const QString jpgPath = dir.filePath("photo.jpg");
+    CHECK(jpgSource.save(jpgPath, "JPG", 90));
+    CanvasBackground jpgOut;
+    CHECK(CanvasBackgroundImage::normalize(jpgPath, &jpgOut, &error));
+    CHECK(jpgOut.type == CanvasBackground::Type::Image);
+    CHECK(jpgOut.imageFormat == QStringLiteral("jpg"));
+    CHECK(jpgOut.imageName == QStringLiteral("photo.jpg"));
+    QImage jpgDecoded;
+    CHECK(jpgDecoded.loadFromData(jpgOut.imageData));
+    CHECK(jpgDecoded.size() == QSize(120, 80));
 
     // 一张 3000x1500 不透明图：最长边缩到 2560，编码为 JPEG，格式与 data 合法。
     QImage big(3000, 1500, QImage::Format_RGB32);
@@ -155,10 +184,17 @@ int cropDialogChecks() {
     CHECK(dialog.crop().width() >= expected.width() / 4 - 1e-6);
     CHECK(dialog.crop().height() >= expected.height() / 4 - 1e-6);
 
-    // 缩回到上限之外也不会比初始（刚好铺满）更大。
-    dialog.zoomBy(0.0001);
-    CHECK(dialog.crop().width() <= expected.width() + 1e-6);
-    CHECK(dialog.crop().height() <= expected.height() + 1e-6);
+    // 缩小到下限：裁剪区域为刚好铺满时的 4 倍（25%），居中并可能超出原图。
+    dialog.zoomBy(0.00001);
+    CHECK(qAbs(dialog.crop().width() - expected.width() * 4) < 1e-6);
+    CHECK(qAbs(dialog.crop().height() - expected.height() * 4) < 1e-6);
+    CHECK(qAbs(dialog.crop().center().x() - 0.5) < 1e-6);
+    CHECK(qAbs(dialog.crop().center().y() - 0.5) < 1e-6);
+
+    // 25% 时裁剪区域可以超出原图（框内露出主题底色）。
+    const QRectF beyond = backgroundCropFromView(QSizeF(image.size()), QSizeF(800, 600),
+                                                  0.25, QPointF(0.5, 0.5));
+    CHECK(beyond.width() > 1.0 && beyond.height() > 1.0);
 
     // 已有裁剪框被重新打开：结果保持（裁剪框与图片同比例、crop 也是该比例时不变）。
     const QRectF saved(0.2, 0.1, 0.5, 0.5);

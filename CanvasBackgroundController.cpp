@@ -17,12 +17,4 @@ CanvasBackground backgroundForNewCanvas(const MindMapDocument& document) {
     return document.canvasBackground(document.currentCanvasId());
 }
 
-void rollback(MindMapDocument& document, const QVector<CanvasBackground>& backgrounds,
-              bool unified, bool dirty) {
-    document.restoreCanvasBackgrounds(backgrounds);
-    document.setBackgroundUnified(unified);
-    // 必须在恢复之后设置，否则恢复动作自己会把文档置脏。
-    document.setFileDirty(dirty);
-}
-
 } // namespace CanvasBackgroundController

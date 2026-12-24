@@ -15,9 +15,15 @@ struct CanvasBackground {
     QString imageName;    // 原文件名，仅用于显示
     QString imageFormat;  // "png" 或 "jpg"
     QByteArray imageData; // 完整图片字节
-    QRectF crop = QRectF(0, 0, 1, 1); // 归一化裁剪矩形；非法时按整张图处理
+    // 归一化裁剪矩形；裁剪窗口允许缩小到铺满尺寸的 25%，此时 w/h 可能大于 1、
+    // x/y 可能为负（框内原图之外的部分在画布上显示主题底色）。
+    QRectF crop = QRectF(0, 0, 1, 1);
     bool isImage() const { return type == Type::Image && !imageData.isEmpty(); }
 };
+
+// 裁剪窗口允许的最小缩放（1.0 = 刚好铺满，0.25 = 铺满尺寸的 25%）。
+constexpr qreal kMinBackgroundCropScale = 0.25;
+constexpr qreal kMaxBackgroundCropScale = 4.0;
 
 // 整图按「刚好铺满裁剪框」居中时，可见区域在原图里的归一化矩形（宽或高为 1）。
 QRectF initialBackgroundCrop(const QSizeF& imageSize, const QSizeF& cropBoxSize);

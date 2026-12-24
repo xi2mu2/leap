@@ -71,7 +71,7 @@ struct CanvasBackground {
 - 序列化：每张画布的 JSON 增加可选键：
   - `"background": { "type": "default" }` 或 `{ "type": "image", "name": "...", "format": "png|jpg", "data": "<base64>", "crop": [x, y, w, h] }`（`crop` 缺省为 `[0,0,1,1]`，归一化坐标）
   - 文档根增加 `"backgroundUnified": true|false`（缺失时默认 true）。
-  - 旧文件缺这些键 → 默认背景 + 统一开启；坏数据（type 未知、data 为空或 base64 解不出图）→ 忽略背景按默认处理，不导致打开失败；非法 `crop`（非 4 个数、w/h ≤ 0、越界）→ 回退到整张图。
+  - 旧文件缺这些键 → 默认背景 + 统一开启；坏数据（type 未知、data 为空或 base64 解不出图）→ 忽略背景按默认处理，不导致打开失败；`crop` 非法（非 4 个数、w/h ≤ 0 或明显越界）→ 回退到整张图。裁剪窗口允许缩小到铺满尺寸的 25%，所以合法的 `crop` 可以超出 `[0,1]`（w/h 最大约为 4、x/y 可低至约 -3）。
 - 不提升 `MindMapIO::CURRENT_VERSION`（节点根 JSON 未变）；测试中钉死 13 的断言保持不变。
 - 新建画布（`addCanvas` / `appendCanvas`）：若文档 `backgroundUnified` 为真，继承“统一背景”（以创建时的当前画布背景为准，保证与全文档一致），否则用默认背景。由 MainWindow 在创建后套用并置脏，避免 Document 层依赖“当前画布”之外的状态。
 - 复制画布：`duplicateCanvas()` 复制源画布的 `background`（不论统一开关）。
@@ -84,12 +84,13 @@ struct CanvasBackground {
 - 源文件上限 50 MB（防止误选巨大文件），超过直接提示拒绝。
 - 缩放：若最长边 > 2560 像素，等比缩小到最长边 2560（`SmoothTransformation`）。
 - 编码：图片含 alpha（`hasAlphaChannel()`）→ PNG；否则 JPEG（质量 88）；运行环境没有可用 JPEG 写入插件时退回 PNG，并记录实际格式 `imageFormat`（"png"）。生成新的 `imageData` 与 `imageFormat`。
+- 读取 JPG/JPEG 依赖 Qt 的 JPEG 图片插件（`plugins/imageformats/qjpeg.dll`）：leap 的构建后部署命令必须把它复制到 `imageformats/`，否则只认 PNG；相关测试目标同样部署，保证测试覆盖 JPG 读取。
 - 预检：解码失败或编码后为空则报错。
 - `imageName` 取源文件名用于显示。
 - 规范化后不直接使用，而是弹出裁剪窗口（新增 `CanvasBackgroundCropDialog`，放在 `CanvasBackgroundCropDialog.h/.cpp`）：
   - 裁剪框：固定大小、按当前主窗口**画布显示区域**的宽高比（`m_view->viewport()` 的宽高比，取打开设置前/当前的最终画布区域；模态设置窗不会改变它）居中放置；四周显示暗化遮罩。
   - 图片初始按“刚好铺满裁剪框”等比缩放并居中；裁剪框的宽高比取当前画布区域，所以此刻裁剪框内看到的构图就是当时画布上会看到的效果。
-  - 交互：鼠标左键拖动图片位置；滚轮和滑块等比例缩放；最小缩放 = 刚好铺满裁剪框（框内不露空白），最大缩放 400%；提供「重置」。图片可超出裁剪框，框外部分只是暗化显示，不进入结果。
+  - 交互：鼠标左键拖动图片位置；滚轮和滑块等比例缩放；最小缩放 = 刚好铺满裁剪框的 25%（可以小于裁剪框，此时框内原图之外的区域显示主题底色；图片居中不可拖动），最大缩放 400%；提供「重置」。图片可超出裁剪框，框外部分只是暗化显示，不进入结果。
   - 窗口底部「确定 / 取消」。取消不改任何文档内容；确定后计算图片在裁剪框内实际可见的源矩形，归一化后写入 `CanvasBackground::crop`。图片数据仍是完整规范化图，不单独裁掉字节。
   - 若当前没有可用视图（理论上不会发生），退化用 16:9 的裁剪框。
   - 在设置页中已有图片时再点「重新裁剪」可再次打开本窗口：初始位置/缩放由已保存的 `crop` 反推（用统一的换算公式，重新确定时结果尽量不变）。
@@ -121,8 +122,8 @@ struct CanvasBackground {
 
 在 `buildThemePage()` 的「外观主题」卡片之后追加「画布背景」卡片，仍属主题页，不新增导航页：
 
-- 一行内置背景缩略图：只有一个「默认」缩略图（浅色白 / 深色 `#1e1e1e`，随当前主题绘制），选中态与主题卡片一致（`QToolButton` 可勾选 + `themeCard` 同款边框）。对话框内切换明暗主题时，这个缩略图随当前主题重绘。
-- 一行操作：`选择图片…` 按钮、`重新裁剪` 按钮（已有图片时显示）、`移除图片` 按钮（当前为默认时禁用/隐藏）、当前图片缩略图与文件名（截断显示），缩略图按 `crop` 后的效果显示。`移除图片` 等价于把当前画布背景设为默认（统一开启时同时作用于全部画布）；移除会丢弃图片数据（确认提示可选，不强制）。
+- 内置「默认」缩略图：一块跟随当前主题的纯色画布（浅色白 / 深色 #1e1e1e），卡片样式与「外观主题」的主题卡片一致（同一套 `themeCard` 外观：圆角卡片、2px 边框、选中强调色）。
+- 一行操作：`选择图片…` 按钮、`重新裁剪` 按钮（已有图片时显示）、`移除图片` 按钮（当前为默认时禁用/隐藏）、当前图片缩略图与文件名（截断显示），缩略图按 `crop` 后的效果显示。这些按钮使用与设置窗口其它卡片一致的次要按钮样式（透明背景、悬停浅色底、与「保存色卡 / 删除色卡」同款），不是系统默认按钮外观。`移除图片` 等价于把当前画布背景设为默认（统一开启时同时作用于全部画布），移除前同样弹出确认；移除会丢弃图片数据。
 - 选择图片的流程：选文件 → 规范化 → 裁剪窗口 → 确定后写入图片 + `crop`；选择内置的「默认」直接设默认，不弹窗。重新裁剪只改 `crop`，不动图片字节。
 - 一行 `统一到所有画布` 开关（`ToggleSwitch`，objectName `canvasBackgroundUnifiedToggle`），默认从文档读取；开关即时生效。
 - 提示文案：说明背景图片固定在窗口上、不随视野移动、不参与导出，并说明统一开关行为。
@@ -130,8 +131,8 @@ struct CanvasBackground {
   1. 更新对话框内的预览；
   2. 通知 MainWindow 应用并刷新画布、标题脏状态；
   3. 写回文档（文档置脏，等待用户保存）。
-- 取消语义：打开设置时 MainWindow 已快照文档所有画布背景、统一开关，以及文档级的 `MindMapDocument::isDirty()`；对话框 `exec()` 返回非 Accepted 时通过 `CanvasBackgroundController::rollback()` 恢复快照、把文档脏状态恢复为快照值并刷新画布/标题（避免“改了又取消却留下未保存标记”）。确定时保留背景与统一开关并置脏。主题模式保持现有回滚逻辑不变。
-  - 注意：恢复快照时只回滚背景与统一开关，不覆盖用户在对话框中同时修改并已即时写入的其他设置（与主题一致，主题有自己的回滚）。
+- 取消语义（已改为不回滚）：画布背景的改动即时生效并直接写入文档；设置窗口点「确定」「取消」或关闭窗口都不回退（只有主题模式按原逻辑回滚）。文档因背景修改而置脏，需要用户保存。
+- 设为默认/移除图片前弹出确认（`QMessageBox::question`，默认按钮为「否」）；已经是默认背景时点「默认」不弹窗也不发信号。
 - 对话框与 MainWindow 的通信：新增信号
   `void canvasBackgroundChanged(const QString& canvasId, const CanvasBackground& background, bool unifyToAll);`
   以及（用于统一开关单独切换时）`void backgroundUnificationChanged(bool unified);`
@@ -142,7 +143,7 @@ struct CanvasBackground {
 
 ## MainWindow 接线
 
-- `openSettingsAtPage()` 前先快照背景状态；传入 `m_document`；连接新信号到应用函数；`exec()` 后若非 Accepted 恢复快照。同步逻辑抽在 `CanvasBackgroundController`（`applyAll` / `backgroundForNewCanvas` / `rollback`），`CanvasWorkspace::loadedViewEntries()` 提供画布 id 与视图的对应关系，便于单测。
+- `openSettingsAtPage()` 打开设置窗口，传入 `m_document`；连接新信号到应用函数；`exec()` 结束后不做任何背景回滚（背景改动即时落盘）。同步逻辑抽在 `CanvasBackgroundController`（`applyAll` / `backgroundForNewCanvas`），`CanvasWorkspace::loadedViewEntries()` 提供画布 id 与视图的对应关系，便于单测。
 - 新增 `applyCanvasBackgroundToViews()`：遍历 `m_workspace->loadedViews()`，按各自画布 id 从文档取背景并 `view->setCanvasBackground()`；当前视图的 `setCanvasBackground` 会触发重绘。
 - `applyCanvasViewTheme()` 之后保留背景设置不被主题覆盖（背景数据只影响是否需要图片层，底色由 `backgroundBrush` 决定）。
 - 新建/复制/删除画布后：新建/复制画布按上述规则获得背景并同步到新视图；删除画布无需特殊处理。统一开关开启时新建画布继承统一背景（在创建后立即设置并置脏）。

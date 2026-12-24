@@ -1291,6 +1291,18 @@ static int canvasBackgroundChecks() {
     CHECK(document.canvasBackground(id).imageData == image.imageData);
     CHECK(!document.restoreCanvasBackgrounds(QVector<CanvasBackground>()));
 
+    // 裁剪窗口允许缩到铺满的 25%：crop 超出 [0,1] 也能保存/重开。
+    CanvasBackground wideCrop = image;
+    wideCrop.crop = QRectF(-0.25, -0.25, 1.5, 1.5);
+    CHECK(document.setCanvasBackground(id, wideCrop));
+    CHECK(document.saveToFile(path, &error));
+    MindMapDocument wideLoaded;
+    CHECK(MindMapDocument::loadFromFile(path, &wideLoaded, &error));
+    CHECK(wideLoaded.canvasBackground(id).crop == QRectF(-0.25, -0.25, 1.5, 1.5));
+    CHECK(document.setCanvasBackground(id, image));
+    CHECK(document.saveToFile(path, &error));
+    CHECK(MindMapDocument::loadFromFile(path, &loaded, &error));
+
     // 坏数据：未知 type、坏 base64、非法 crop 都回退到默认背景，不影响打开。
     QJsonObject doc = readJsonObject(path);
     QJsonArray canvases = doc.value("canvases").toArray();

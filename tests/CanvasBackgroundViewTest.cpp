@@ -177,12 +177,40 @@ int cropCompletesAndFillsFromImage() {
     return 0;
 }
 
+// 裁剪区域比原图大（缩到铺满的 25%）：图片居中，原图之外显示主题底色，不拉伸。
+int cropLargerThanImageCentersAndShowsBackground() {
+    QImage red(100, 100, QImage::Format_ARGB32);
+    red.fill(QColor(200, 40, 40));
+
+    QGraphicsScene scene;
+    MindMapView view(&scene);
+    view.resize(400, 300);
+    view.show();
+    QApplication::processEvents();
+
+    // crop = (-0.5, -0.5, 2, 2)：四边各超出半张图。
+    view.setCanvasBackground(imageBackground(red, QRectF(-0.5, -0.5, 2.0, 2.0)));
+    QApplication::processEvents();
+    const QSize vp = view.viewport()->size();
+    CHECK(closeTo(pixelAt(view, QPoint(vp.width() / 2, vp.height() / 2)), 200, 40, 40));
+    CHECK(closeTo(pixelAt(view, QPoint(3, 3)), 255, 255, 255));
+    CHECK(closeTo(pixelAt(view, QPoint(vp.width() - 3, vp.height() - 3)), 255, 255, 255));
+
+    // 深色主题底色时，超出的边角跟着变深灰。
+    view.setBackgroundBrush(QColor(30, 30, 30));
+    QApplication::processEvents();
+    CHECK(closeTo(pixelAt(view, QPoint(3, 3)), 30, 30, 30));
+    CHECK(closeTo(pixelAt(view, QPoint(vp.width() / 2, vp.height() / 2)), 200, 40, 40));
+    return 0;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
     QApplication app(argc, argv);
     CHECK(backgroundIsFixedAndNotExported() == 0);
     CHECK(cropCompletesAndFillsFromImage() == 0);
+    CHECK(cropLargerThanImageCentersAndShowsBackground() == 0);
     qInfo() << "CanvasBackgroundViewTest passed";
     return 0;
 }

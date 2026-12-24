@@ -23,8 +23,4 @@ void applyAll(const MindMapDocument& document, const QVector<ViewEntry>& entries
 // 新建画布应使用的背景：统一开关打开时继承当前画布的背景，关闭时用默认背景。
 CanvasBackground backgroundForNewCanvas(const MindMapDocument& document);
 
-// 取消设置时回滚背景与统一开关；脏状态恢复为打开设置前的值。
-void rollback(MindMapDocument& document, const QVector<CanvasBackground>& backgrounds,
-              bool unified, bool dirty);
-
 } // namespace CanvasBackgroundController

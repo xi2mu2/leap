@@ -5,6 +5,7 @@
 // 该文件不会进入 leap 主程序。
 
 #include "MindMapNode.h"
+#include "MindMapDocument.h"
 
 namespace {
 MindMapLevelStyles& previewStyles() {
@@ -36,4 +37,18 @@ int MindMapNode::styleBranchIndex() const {
 
 void MindMapNode::reapplyStylesToSubtree() {
     // 预览工具没有真实节点树，无需处理。
+}
+
+// 设置窗口引用了文档背景接口；预览工具不传文档（nullptr），这里给出空实现即可。
+QString MindMapDocument::currentCanvasId() const {
+    return QString();
+}
+
+const CanvasBackground& MindMapDocument::canvasBackground(const QString&) const {
+    static const CanvasBackground background;
+    return background;
+}
+
+bool MindMapDocument::setBackgroundUnified(bool) {
+    return true;
 }

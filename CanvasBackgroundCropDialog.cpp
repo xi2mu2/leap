@@ -12,8 +12,8 @@
 #include <cmath>
 
 namespace {
-constexpr qreal kMinScale = 1.0;
-constexpr qreal kMaxScale = 4.0;
+constexpr qreal kMinScale = kMinBackgroundCropScale;
+constexpr qreal kMaxScale = kMaxBackgroundCropScale;
 constexpr int kFrameMargin = 16;
 } // namespace
 
@@ -42,10 +42,11 @@ public:
     }
 
     // 由对话框状态驱动：crop 归一化区域映射到裁剪框。
-    void setState(const QImage* image, const QRectF& crop, bool dragging) {
+    void setState(const QImage* image, const QRectF& crop, bool dragging, const QColor& canvasColor) {
         m_image = image;
         m_crop = crop;
         m_dragging = dragging;
+        m_canvasColor = canvasColor;
         update();
     }
 
@@ -68,6 +69,9 @@ protected:
                              frame.top() - source.top() * scale);
         const QRectF imageRect(origin, QSizeF(m_image->width() * scale, m_image->height() * scale));
 
+        // 裁剪框内先铺一层画布底色（与画布上的主题底色一致）：
+        // 裁剪区域比原图大时，原图之外的部分显示底色。
+        painter.fillRect(frame, m_canvasColor);
         painter.save();
         painter.setClipRect(rect());
         painter.setRenderHint(QPainter::SmoothPixmapTransform);
@@ -91,13 +95,15 @@ private:
     const QImage* m_image = nullptr;
     QSizeF m_cropBoxSize;
     QRectF m_crop;
+    QColor m_canvasColor = QColor(Qt::white);
     bool m_dragging = false;
 };
 
 CanvasBackgroundCropDialog::CanvasBackgroundCropDialog(const QImage& image,
                                                        const QRectF& existingCrop,
-                                                       const QSizeF& cropBoxSize, QWidget* parent)
-    : QDialog(parent), m_image(image), m_cropBoxSize(cropBoxSize) {
+                                                       const QSizeF& cropBoxSize,
+                                                       const QColor& canvasColor, QWidget* parent)
+    : QDialog(parent), m_image(image), m_cropBoxSize(cropBoxSize), m_canvasColor(canvasColor) {
     setWindowTitle(QStringLiteral("裁剪背景图片"));
     setModal(true);
     if (m_cropBoxSize.width() <= 0 || m_cropBoxSize.height() <= 0) {
@@ -125,7 +131,7 @@ CanvasBackgroundCropDialog::CanvasBackgroundCropDialog(const QImage& image,
 
     m_canvas = new Canvas(this);
     m_canvas->setCropBoxSize(m_cropBoxSize);
-    m_canvas->setState(&m_image, crop(), false);
+    m_canvas->setState(&m_image, crop(), false, m_canvasColor);
     layout->addWidget(m_canvas, 1);
 
     auto* controls = new QHBoxLayout;
@@ -163,11 +169,11 @@ CanvasBackgroundCropDialog::CanvasBackgroundCropDialog(const QImage& image,
         syncSlider();
         updateCanvas();
     });
-    // 滑块按对数刻度映射 1.0..4.0。
+    // 滑块按对数刻度映射 0.25..4.0（1.0 = 刚好铺满）。
     connect(m_slider, &QSlider::valueChanged, this, [this](int value) {
         if (m_syncing) return;
         const qreal t = value / 1000.0;
-        setScale(1.0 * std::pow(kMaxScale, t));
+        setScale(kMinScale * std::pow(kMaxScale / kMinScale, t));
     });
 
     m_canvas->installEventFilter(this);
@@ -216,20 +222,22 @@ void CanvasBackgroundCropDialog::clampCenter() {
     const QRectF current = crop();
     const qreal halfW = current.width() / 2.0;
     const qreal halfH = current.height() / 2.0;
-    m_center.setX(qBound(halfW, m_center.x(), 1.0 - halfW));
-    m_center.setY(qBound(halfH, m_center.y(), 1.0 - halfH));
+    // 裁剪区域比原图大时图片居中，不能拖动。
+    m_center.setX(current.width() >= 1.0 ? 0.5 : qBound(halfW, m_center.x(), 1.0 - halfW));
+    m_center.setY(current.height() >= 1.0 ? 0.5 : qBound(halfH, m_center.y(), 1.0 - halfH));
 }
 
 void CanvasBackgroundCropDialog::syncSlider() {
     if (!m_slider) return;
     m_syncing = true;
-    const qreal t = std::log(m_scale) / std::log(kMaxScale);
+    // 对数刻度：0.25..4.0（1.0 刚好铺满）。
+    const qreal t = std::log(m_scale / kMinScale) / std::log(kMaxScale / kMinScale);
     m_slider->setValue(qRound(qBound(0.0, t, 1.0) * 1000.0));
     m_syncing = false;
 }
 
 void CanvasBackgroundCropDialog::updateCanvas() {
-    if (m_canvas) m_canvas->setState(&m_image, crop(), false);
+    if (m_canvas) m_canvas->setState(&m_image, crop(), false, m_canvasColor);
 }
 
 bool CanvasBackgroundCropDialog::eventFilter(QObject* watched, QEvent* event) {

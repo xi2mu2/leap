@@ -693,3 +693,26 @@ QPixmap makeThemeThumbnail(const QSize& size, bool dark, bool system, qreal dpr)
     painter.drawRoundedRect(frame, 5, 5);
     return pixmap;
 }
+
+// 画布背景「默认」缩略图：一块跟随主题的纯色画布，没有图案，
+// 与主题卡片（窗口外观）区分开。
+QPixmap makeCanvasBackgroundThumbnail(const QSize& size, bool dark, qreal dpr) {
+    const int w = qMax(16, size.width());
+    const int h = qMax(12, size.height());
+    const qreal ratio = dpr > 0 ? dpr : 1.0;
+
+    QPixmap pixmap(qRound(w * ratio), qRound(h * ratio));
+    pixmap.setDevicePixelRatio(ratio);
+    pixmap.fill(Qt::transparent);
+
+    QPainter painter(&pixmap);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+
+    const QRectF frame(0.5, 0.5, w - 1.0, h - 1.0);
+    const QColor fill = dark ? QColor("#1e1e1e") : QColor("#ffffff");
+    const QColor border = dark ? QColor("#4b5563") : QColor("#cbd5e1");
+    painter.setPen(QPen(border, 1.0));
+    painter.setBrush(fill);
+    painter.drawRoundedRect(frame, 5, 5);
+    return pixmap;
+}

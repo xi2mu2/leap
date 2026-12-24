@@ -239,9 +239,9 @@ private:
     MindMapDocument* m_document = nullptr;
     QSize m_canvasViewportSize;
     QToolButton* m_backgroundDefault = nullptr;
-    QToolButton* m_backgroundChoose = nullptr;
-    QToolButton* m_backgroundCrop = nullptr;
-    QToolButton* m_backgroundRemove = nullptr;
+    QPushButton* m_backgroundChoose = nullptr;
+    QPushButton* m_backgroundCrop = nullptr;
+    QPushButton* m_backgroundRemove = nullptr;
     QLabel* m_backgroundPreview = nullptr;
     QLabel* m_backgroundName = nullptr;
     ToggleSwitch* m_backgroundUnifiedToggle = nullptr;

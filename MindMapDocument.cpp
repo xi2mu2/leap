@@ -93,8 +93,11 @@ CanvasBackground parseBackground(const QJsonValue& value) {
             const double w = crop.at(2).toDouble(-1);
             const double h = crop.at(3).toDouble(-1);
             const QRectF rect(x, y, w, h);
-            const bool valid = w > 0 && h > 0 && x >= 0 && y >= 0
-                && x + w <= 1.0 + 1e-9 && y + h <= 1.0 + 1e-9;
+            // 裁剪窗口允许缩到铺满的 25%，crop 因此可能超出 [0,1]（框内露底色）。
+            // 只拒绝明显坏掉的值：非正尺寸或离谱的越界（上限取 25% 缩放的 4 倍多一点）。
+            const bool valid = w > 0 && h > 0 && w <= 4.0 + 1e-9 && h <= 4.0 + 1e-9
+                && x >= -3.0 - 1e-9 && y >= -3.0 - 1e-9
+                && x + w <= 4.0 + 1e-9 && y + h <= 4.0 + 1e-9;
             if (valid) parsed.crop = rect;
         }
     }

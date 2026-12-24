@@ -473,6 +473,14 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME mindmap_canvas_background_crop_test COMMAND mindmap_canvas_background_crop_test)
     set_tests_properties(mindmap_canvas_background_crop_test PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    if(WIN32)
+        # 测试也覆盖 JPG 读取：单独构建该测试时同样部署 JPEG 图片插件。
+        get_filename_component(LEAP_TEST_QT_ROOT "${Qt6_DIR}/../../.." ABSOLUTE)
+        add_custom_command(TARGET mindmap_canvas_background_crop_test POST_BUILD
+            COMMAND "${CMAKE_COMMAND}" -E make_directory "$<TARGET_FILE_DIR:mindmap_canvas_background_crop_test>/imageformats"
+            COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${LEAP_TEST_QT_ROOT}/plugins/imageformats/qjpeg.dll" "$<TARGET_FILE_DIR:mindmap_canvas_background_crop_test>/imageformats/qjpeg.dll"
+        )
+    endif()
 
     # 画布背景设置页卡片：默认缩略图/选择/移除/统一开关存在并同步文档。
     add_executable(mindmap_canvas_background_settings_test
@@ -627,6 +635,9 @@ if(WIN32)
         COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${LEAP_QT_ROOT}/plugins/networkinformation/qnetworklistmanager.dll" "$<TARGET_FILE_DIR:leap>/networkinformation/qnetworklistmanager.dll"
         COMMAND "${CMAKE_COMMAND}" -E make_directory "$<TARGET_FILE_DIR:leap>/styles"
         COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${LEAP_QT_ROOT}/plugins/styles/qwindowsvistastyle.dll" "$<TARGET_FILE_DIR:leap>/styles/qwindowsvistastyle.dll"
+        # 背景图片支持 JPG：QImageReader 依赖 JPEG 图片插件，不部署就只认识 PNG。
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "$<TARGET_FILE_DIR:leap>/imageformats"
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${LEAP_QT_ROOT}/plugins/imageformats/qjpeg.dll" "$<TARGET_FILE_DIR:leap>/imageformats/qjpeg.dll"
         VERBATIM
     )
 endif()
@@ -641,6 +652,12 @@ add_executable(settings_preview EXCLUDE_FROM_ALL
     MindMapSettingsDialog.h
     SettingsWidgets.cpp
     SettingsWidgets.h
+    CanvasBackground.cpp
+    CanvasBackground.h
+    CanvasBackgroundImage.cpp
+    CanvasBackgroundImage.h
+    CanvasBackgroundCropDialog.cpp
+    CanvasBackgroundCropDialog.h
     UiTheme.h
     ${LEAP_UPDATE_SOURCES}
     ${LEAP_UPDATE_HEADERS}

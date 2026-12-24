@@ -1335,13 +1335,27 @@ QWidget* MindMapSettingsDialog::buildCanvasBackgroundCard(QWidget* page) {
     m_backgroundDefault->setIconSize(QSize(88, 54));
     m_backgroundDefault->setFixedSize(112, 104);
     m_backgroundDefault->setCursor(Qt::PointingHandCursor);
-    m_backgroundDefault->setIcon(QIcon(makeThemeThumbnail(QSize(88, 54), effectiveDark(), false,
-                                                          devicePixelRatioF())));
+    m_backgroundDefault->setIcon(QIcon(makeCanvasBackgroundThumbnail(
+        QSize(88, 54), effectiveDark(), devicePixelRatioF())));
     defaultRowLayout->addWidget(m_backgroundDefault);
     defaultRowLayout->addStretch(1);
     connect(m_backgroundDefault, &QToolButton::clicked, this, [this]() {
         if (!m_document) return;
         const bool unify = m_backgroundUnifiedToggle && m_backgroundUnifiedToggle->isChecked();
+        // 已经是默认背景：不需要确认，也不发信号；清掉这次点击造成的勾选切换。
+        if (!m_document->canvasBackground(m_document->currentCanvasId()).isImage()) {
+            refreshCanvasBackgroundControls();
+            return;
+        }
+        const auto answer = QMessageBox::question(
+            this, QStringLiteral("画布背景"),
+            unify ? QStringLiteral("将把当前文档所有画布的背景设为默认背景，是否继续？")
+                  : QStringLiteral("将把当前画布的背景设为默认背景，是否继续？"),
+            QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+        if (answer != QMessageBox::Yes) {
+            refreshCanvasBackgroundControls();
+            return;
+        }
         emit canvasBackgroundChanged(CanvasBackground{}, unify);
         refreshCanvasBackgroundControls();
     });
@@ -1369,21 +1383,21 @@ QWidget* MindMapSettingsDialog::buildCanvasBackgroundCard(QWidget* page) {
     m_backgroundName->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     imageRowLayout->addWidget(m_backgroundName, 1);
 
-    m_backgroundChoose = new QToolButton(imageRow);
+    m_backgroundChoose = new QPushButton(QStringLiteral("选择图片…"), imageRow);
     m_backgroundChoose->setObjectName(QStringLiteral("canvasBackgroundChoose"));
-    m_backgroundChoose->setText(QStringLiteral("选择图片…"));
+    m_backgroundChoose->setAutoDefault(false);
     m_backgroundChoose->setCursor(Qt::PointingHandCursor);
     imageRowLayout->addWidget(m_backgroundChoose);
 
-    m_backgroundCrop = new QToolButton(imageRow);
+    m_backgroundCrop = new QPushButton(QStringLiteral("重新裁剪"), imageRow);
     m_backgroundCrop->setObjectName(QStringLiteral("canvasBackgroundCrop"));
-    m_backgroundCrop->setText(QStringLiteral("重新裁剪"));
+    m_backgroundCrop->setAutoDefault(false);
     m_backgroundCrop->setCursor(Qt::PointingHandCursor);
     imageRowLayout->addWidget(m_backgroundCrop);
 
-    m_backgroundRemove = new QToolButton(imageRow);
+    m_backgroundRemove = new QPushButton(QStringLiteral("移除图片"), imageRow);
     m_backgroundRemove->setObjectName(QStringLiteral("canvasBackgroundRemove"));
-    m_backgroundRemove->setText(QStringLiteral("移除图片"));
+    m_backgroundRemove->setAutoDefault(false);
     m_backgroundRemove->setCursor(Qt::PointingHandCursor);
     imageRowLayout->addWidget(m_backgroundRemove);
     grid->addWidget(imageRow, 1, 0, 1, 2);
@@ -1438,16 +1452,18 @@ QWidget* MindMapSettingsDialog::buildCanvasBackgroundCard(QWidget* page) {
             return;
         }
         CanvasBackgroundCropDialog cropDialog(image, QRectF(0, 0, 1, 1),
-                                              QSizeF(m_canvasViewportSize), this);
+                                              QSizeF(m_canvasViewportSize),
+                                              effectiveDark() ? QColor(30, 30, 30) : QColor(Qt::white),
+                                              this);
         if (cropDialog.exec() != QDialog::Accepted) return;
         background.crop = cropDialog.crop();
         const bool unify = m_backgroundUnifiedToggle && m_backgroundUnifiedToggle->isChecked();
         emit canvasBackgroundChanged(background, unify);
         refreshCanvasBackgroundControls();
     };
-    connect(m_backgroundChoose, &QToolButton::clicked, this, chooseImage);
+    connect(m_backgroundChoose, &QPushButton::clicked, this, chooseImage);
 
-    connect(m_backgroundCrop, &QToolButton::clicked, this, [this]() {
+    connect(m_backgroundCrop, &QPushButton::clicked, this, [this]() {
         if (!m_document) return;
         const CanvasBackground current =
             m_document->canvasBackground(m_document->currentCanvasId());
@@ -1455,7 +1471,9 @@ QWidget* MindMapSettingsDialog::buildCanvasBackgroundCard(QWidget* page) {
         QImage image;
         if (!image.loadFromData(current.imageData)) return;
         CanvasBackgroundCropDialog cropDialog(image, current.crop,
-                                              QSizeF(m_canvasViewportSize), this);
+                                              QSizeF(m_canvasViewportSize),
+                                              effectiveDark() ? QColor(30, 30, 30) : QColor(Qt::white),
+                                              this);
         if (cropDialog.exec() != QDialog::Accepted) return;
         CanvasBackground updated = current;
         updated.crop = cropDialog.crop();
@@ -1464,9 +1482,15 @@ QWidget* MindMapSettingsDialog::buildCanvasBackgroundCard(QWidget* page) {
         refreshCanvasBackgroundControls();
     });
 
-    connect(m_backgroundRemove, &QToolButton::clicked, this, [this]() {
+    connect(m_backgroundRemove, &QPushButton::clicked, this, [this]() {
         if (!m_document) return;
         const bool unify = m_backgroundUnifiedToggle && m_backgroundUnifiedToggle->isChecked();
+        const auto answer = QMessageBox::question(
+            this, QStringLiteral("画布背景"),
+            unify ? QStringLiteral("将移除当前文档所有画布的背景图片并设为默认背景，是否继续？")
+                  : QStringLiteral("将移除当前画布的背景图片并设为默认背景，是否继续？"),
+            QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+        if (answer != QMessageBox::Yes) return;
         emit canvasBackgroundChanged(CanvasBackground{}, unify);
         refreshCanvasBackgroundControls();
     });
@@ -2219,8 +2243,8 @@ void MindMapSettingsDialog::applyThemeToDialog() {
 
     // 画布背景：默认缩略图与预览边框跟随当前主题重绘。
     if (m_backgroundDefault) {
-        m_backgroundDefault->setIcon(QIcon(makeThemeThumbnail(
-            QSize(88, 54), effectiveDark(), false, devicePixelRatioF())));
+        m_backgroundDefault->setIcon(QIcon(makeCanvasBackgroundThumbnail(
+            QSize(88, 54), effectiveDark(), devicePixelRatioF())));
         if (m_backgroundPreview) {
             m_backgroundPreview->setStyleSheet(QStringLiteral(
                 "QLabel#canvasBackgroundPreview { border: 1px solid %1; border-radius: 6px; background: %2; }")

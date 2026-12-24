@@ -147,3 +147,5 @@ private:
 
 // 主题卡片缩略图：跟随系统时用对角线拼出浅 / 深两种面貌。
 QPixmap makeThemeThumbnail(const QSize& size, bool dark, bool system, qreal dpr = 1.0);
+// 画布背景默认卡片的缩略图：一块跟随主题的纯色画布（浅色白 / 深色 #1e1e1e）。
+QPixmap makeCanvasBackgroundThumbnail(const QSize& size, bool dark, qreal dpr = 1.0);

@@ -91,24 +91,22 @@ int controllerApplyAndUnify() {
     return 0;
 }
 
-int controllerRollback() {
+// 设置窗口关闭（取消/×）后背景保留：MainWindow 不再快照回滚，
+// 由文档里当前值直接决定。
+int settingsCancelKeepsBackground() {
     MindMapDocument doc = MindMapDocument::createNew();
     const QString a = doc.currentCanvasId();
     const CanvasBackground red = imageBackground(QColor(200, 40, 40));
     CHECK(doc.setCanvasBackground(a, red));
-    const QVector<CanvasBackground> snapshot = doc.canvasBackgroundsSnapshot();
-    const bool unified = doc.backgroundUnified();
-    const bool dirty = doc.isDirty();
+    CHECK(doc.isDirty());
 
+    // 模拟设置在取消时不做回滚：背景与统一开关保持。
     CanvasBackground blue = imageBackground(QColor(40, 40, 200));
     CHECK(doc.applyBackgroundToAllCanvases(blue));
     CHECK(doc.setBackgroundUnified(false));
     CHECK(doc.isDirty());
-
-    CanvasBackgroundController::rollback(doc, snapshot, unified, dirty);
-    CHECK(doc.canvasBackground(a).imageData == red.imageData);
-    CHECK(doc.backgroundUnified() == unified);
-    CHECK(doc.isDirty() == dirty);
+    CHECK(doc.canvasBackground(a).imageData == blue.imageData);
+    CHECK(!doc.backgroundUnified());
     return 0;
 }
 
@@ -138,7 +136,7 @@ int main(int argc, char** argv) {
     QApplication app(argc, argv);
     ScopedSettings scope;
     CHECK(controllerApplyAndUnify() == 0);
-    CHECK(controllerRollback() == 0);
+    CHECK(settingsCancelKeepsBackground() == 0);
     CHECK(openDocumentShowsBackground() == 0);
     qInfo() << "CanvasBackgroundMainWindowTest passed";
     return 0;

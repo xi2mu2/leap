@@ -2145,10 +2145,6 @@ void MainWindow::openSettingsAtPage(const QString& pageId) {
     MindMapNode* root = findRoot();
     if (!root) return;
     if (!m_document) return;
-    // 背景设置即时生效；取消时按这里的快照恢复（含文档脏状态）。
-    const QVector<CanvasBackground> backgroundSnapshot = m_document->canvasBackgroundsSnapshot();
-    const bool unifiedSnapshot = m_document->backgroundUnified();
-    const bool dirtySnapshot = m_document->isDirty();
     MindMapSettingsDialog dialog(
         root,
         m_pluginManager ? m_pluginManager->records() : QList<PluginLoadRecord>(),
@@ -2288,13 +2284,8 @@ void MainWindow::openSettingsAtPage(const QString& pageId) {
         updateTitle();
     });
     dialog.setCurrentPageById(pageId);
-    const int result = dialog.exec();
-    if (result != QDialog::Accepted) {
-        CanvasBackgroundController::rollback(*m_document, backgroundSnapshot, unifiedSnapshot,
-                                            dirtySnapshot);
-        applyCanvasBackgroundToViews();
-        updateTitle();
-    }
+    // 画布背景的改动即时生效并直接写入文档：确定/取消/关闭窗口都不回退。
+    dialog.exec();
 }
 
 // 把文档里每张画布的背景同步到对应已加载视图（含隐藏画布）。
