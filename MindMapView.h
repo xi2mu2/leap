@@ -1,7 +1,9 @@
 #pragma once
 
 #include "MindMapHoverTracker.h"
+#include "CanvasBackground.h"
 #include <QGraphicsView>
+#include <QPixmap>
 #include <QList>
 #include <QSet>
 #include <QLineF>
@@ -46,6 +48,10 @@ public:
     void panToSceneCenter(const QPointF& sceneCenter, bool animated);
     // 按 QSettings 里的 minimapMode 重新应用小地图的显示方式。
     void reloadMiniMapSettings();
+    // 画布背景：默认背景走 backgroundBrush；图片背景固定在视口上，不随视野移动。
+    void setCanvasBackground(const CanvasBackground& background);
+    const CanvasBackground& canvasBackground() const { return m_canvasBackground; }
+    void invalidateBackgroundCache();
     // 专注模式：临时隐藏小地图，不改保存的 minimapMode；解除后按设置恢复。
     void setMiniMapSuppressed(bool suppressed);
     bool isMiniMapSuppressed() const { return m_miniMapSuppressed; }
@@ -125,6 +131,7 @@ signals:
 
 protected:
     void paintEvent(QPaintEvent* event) override;
+    void drawBackground(QPainter* painter, const QRectF& rect) override;
     void wheelEvent(QWheelEvent* event) override;
     void mousePressEvent(QMouseEvent* event) override;
     void mouseDoubleClickEvent(QMouseEvent* event) override;
@@ -137,6 +144,8 @@ protected:
     bool focusNextPrevChild(bool next) override;
 
 private:
+    void rebuildBackgroundCache();
+
     bool m_dragging;
     QPoint m_lastPos;
     QPoint m_rightDragStartPos;
@@ -151,6 +160,14 @@ private:
     bool m_hoverQueryCacheDirty = false;
     bool m_miniMapUpdatePending = false;
     bool m_miniMapSuppressed = false;
+    // 每张画布各自的背景（默认或图片）与按视口尺寸缓存的已适配位图。
+    CanvasBackground m_canvasBackground;
+    QPixmap m_backgroundCache;
+    QSize m_backgroundCacheViewport;
+    qreal m_backgroundCacheDpr = 0.0;
+    // 图片背景要求整视口重绘：否则 Qt 滚动时直接平移已画好的视口内容，背景会跟着移动。
+    QGraphicsView::ViewportUpdateMode m_defaultViewportUpdateMode = QGraphicsView::SmartViewportUpdate;
+    bool m_backgroundForcesFullViewport = false;
     QParallelAnimationGroup* m_viewportAnimation = nullptr;
     static const QSet<int> s_navKeys;
 

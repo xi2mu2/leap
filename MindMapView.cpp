@@ -184,18 +184,19 @@ MindMapView::MindMapView(QGraphicsScene* scene, QWidget* parent)
         scene->setItemIndexMethod(QGraphicsScene::BspTreeIndex);
     }
     setRenderHint(QPainter::Antialiasing);
-    const QString viewportUpdateMode = qEnvironmentVariable("LEAP_VIEWPORT_UPDATE_MODE").trimmed().toLower();
-    if (viewportUpdateMode == QStringLiteral("minimal")) {
+    const QString requestedViewportMode = qEnvironmentVariable("LEAP_VIEWPORT_UPDATE_MODE").trimmed().toLower();
+    if (requestedViewportMode == QStringLiteral("minimal")) {
         setViewportUpdateMode(QGraphicsView::MinimalViewportUpdate);
-    } else if (viewportUpdateMode == QStringLiteral("bounding")) {
+    } else if (requestedViewportMode == QStringLiteral("bounding")) {
         setViewportUpdateMode(QGraphicsView::BoundingRectViewportUpdate);
-    } else if (viewportUpdateMode == QStringLiteral("smart")) {
+    } else if (requestedViewportMode == QStringLiteral("smart")) {
         setViewportUpdateMode(QGraphicsView::SmartViewportUpdate);
-    } else if (viewportUpdateMode == QStringLiteral("full")) {
+    } else if (requestedViewportMode == QStringLiteral("full")) {
         setViewportUpdateMode(QGraphicsView::FullViewportUpdate);
     } else {
         setViewportUpdateMode(QGraphicsView::SmartViewportUpdate);
     }
+    m_defaultViewportUpdateMode = viewportUpdateMode();
     setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOn);
     setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOn);
     setTransformationAnchor(QGraphicsView::AnchorUnderMouse);
@@ -993,6 +994,106 @@ void MindMapView::paintEvent(QPaintEvent* event) {
     if (frameLogRef.active) {
         frameLogRef.addFrame(frameStartNs);
     }
+}
+
+void MindMapView::drawBackground(QPainter* painter, const QRectF& rect) {
+    if (!m_canvasBackground.isImage()) {
+        QGraphicsView::drawBackground(painter, rect);
+        return;
+    }
+
+    // 先用主题底色铺满视口（原图边角不足时的漏边颜色），再在视口坐标画背景图。
+    painter->save();
+    painter->resetTransform();
+    painter->fillRect(viewport()->rect(), backgroundBrush().color());
+
+    rebuildBackgroundCache();
+    if (!m_backgroundCache.isNull()) {
+        painter->drawPixmap(0, 0, m_backgroundCache);
+    }
+    painter->restore();
+}
+
+void MindMapView::setCanvasBackground(const CanvasBackground& background) {
+    const bool same = m_canvasBackground.type == background.type
+        && m_canvasBackground.imageData == background.imageData
+        && m_canvasBackground.crop == background.crop
+        && m_canvasBackground.imageName == background.imageName
+        && m_canvasBackground.imageFormat == background.imageFormat;
+    if (same) return;
+    m_canvasBackground = background;
+    // 图片背景固定在视口上：滚动时不能复用平移过的视口内容，改为整视口重绘。
+    if (background.isImage()) {
+        if (!m_backgroundForcesFullViewport) {
+            m_backgroundForcesFullViewport = true;
+            setViewportUpdateMode(QGraphicsView::FullViewportUpdate);
+        }
+    } else if (m_backgroundForcesFullViewport) {
+        m_backgroundForcesFullViewport = false;
+        setViewportUpdateMode(m_defaultViewportUpdateMode);
+    }
+    invalidateBackgroundCache();
+    viewport()->update();
+}
+
+void MindMapView::invalidateBackgroundCache() {
+    m_backgroundCache = QPixmap();
+    m_backgroundCacheViewport = QSize();
+    m_backgroundCacheDpr = 0.0;
+}
+
+// 生成一张正好铺满当前视口物理像素的缓存图：
+// 裁剪框内容按「完整显示」缩放并保持居中，不够的部分从原图向外扩展，
+// 原图边角用尽时保持透明（绘制时先铺主题底色）。
+void MindMapView::rebuildBackgroundCache() {
+    const qreal dpr = devicePixelRatioF();
+    const QSize viewportSize = viewport()->size();
+    if (viewportSize.isEmpty()) return;
+    if (!m_backgroundCache.isNull() && m_backgroundCacheViewport == viewportSize
+        && qFuzzyCompare(m_backgroundCacheDpr, dpr)) {
+        return;
+    }
+
+    QImage source;
+    source.loadFromData(m_canvasBackground.imageData);
+    if (source.isNull()) {
+        m_backgroundCache = QPixmap();
+        return;
+    }
+    // 视口物理像素尺寸（缓存图按物理像素生成，绘制时用 dpr 缩放回逻辑坐标）。
+    const QSize physical(qMax(1, qRound(viewportSize.width() * dpr)),
+                         qMax(1, qRound(viewportSize.height() * dpr)));
+    QRectF crop = m_canvasBackground.crop;
+    if (crop.width() <= 0 || crop.height() <= 0) crop = QRectF(0, 0, 1, 1);
+    const QRectF cropPixels(crop.x() * source.width(), crop.y() * source.height(),
+                            crop.width() * source.width(), crop.height() * source.height());
+
+    // s：裁剪区域完整放进视口所需的最大缩放（宽高至少一边刚好贴满）。
+    const qreal s = qMin(physical.width() / cropPixels.width(),
+                         physical.height() / cropPixels.height());
+    const QSizeF cropScaled(cropPixels.width() * s, cropPixels.height() * s);
+    // 裁剪框内容居中放在视口里；整张图以这个锚点向外扩展，超出视口的部分自然裁掉。
+    const QPointF cropTopLeft((physical.width() - cropScaled.width()) / 2.0,
+                              (physical.height() - cropScaled.height()) / 2.0);
+    const QPointF imageTopLeft(cropTopLeft.x() - cropPixels.left() * s,
+                               cropTopLeft.y() - cropPixels.top() * s);
+    const QSizeF imageScaled(source.width() * s, source.height() * s);
+
+    QImage canvas(physical, QImage::Format_ARGB32_Premultiplied);
+    canvas.fill(Qt::transparent);
+    canvas.setDevicePixelRatio(dpr);
+    {
+        QPainter painter(&canvas);
+        painter.setRenderHint(QPainter::SmoothPixmapTransform);
+        // 目标矩形用逻辑坐标（缓存图已设 dpr）：先除以 dpr 换算回逻辑像素。
+        const QRectF target(imageTopLeft.x() / dpr, imageTopLeft.y() / dpr,
+                            imageScaled.width() / dpr, imageScaled.height() / dpr);
+        painter.drawImage(target, source, QRectF(QPointF(0, 0), QSizeF(source.size())));
+    }
+    m_backgroundCache = QPixmap::fromImage(canvas);
+    m_backgroundCache.setDevicePixelRatio(dpr);
+    m_backgroundCacheViewport = viewportSize;
+    m_backgroundCacheDpr = dpr;
 }
 
 void MindMapView::clearNodeSelection(MindMapNode* exceptNode) {

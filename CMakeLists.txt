@@ -445,6 +445,17 @@ if(BUILD_TESTING)
     add_test(NAME mindmap_focus_mode_test COMMAND mindmap_focus_mode_test)
     set_tests_properties(mindmap_focus_mode_test PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
+    # 画布背景：固定在视口上、不随视野移动、裁剪适配规则、导出不含背景。
+    add_executable(mindmap_canvas_background_test
+        tests/CanvasBackgroundViewTest.cpp ${LEAP_CACHE_TEST_SOURCES})
+    target_include_directories(mindmap_canvas_background_test PRIVATE "${CMAKE_SOURCE_DIR}" "${CMAKE_SOURCE_DIR}/libs" "${LEAP_GENERATED_DIR}")
+    target_link_libraries(mindmap_canvas_background_test PRIVATE ${LEAP_MAIN_TEST_LINK_LIBS})
+    if(WIN32)
+        target_link_libraries(mindmap_canvas_background_test PRIVATE dwmapi bcrypt)
+    endif()
+    add_test(NAME mindmap_canvas_background_test COMMAND mindmap_canvas_background_test)
+    set_tests_properties(mindmap_canvas_background_test PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
     # 专注模式退出按钮：50% 静态、靠近 100%、离开慢速淡回。
     add_executable(mindmap_focus_exit_button_test
         tests/FocusExitButtonTest.cpp FocusExitButton.cpp FocusExitButton.h)
