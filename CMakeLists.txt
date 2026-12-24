@@ -138,6 +138,11 @@ add_executable(leap WIN32
     MindMapDocument.cpp
     MindMapDocument.h
     CanvasBackground.h
+    CanvasBackground.cpp
+    CanvasBackgroundImage.cpp
+    CanvasBackgroundImage.h
+    CanvasBackgroundCropDialog.cpp
+    CanvasBackgroundCropDialog.h
     CanvasWorkspace.cpp
     CanvasWorkspace.h
     CanvasBar.cpp
@@ -455,6 +460,17 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME mindmap_canvas_background_test COMMAND mindmap_canvas_background_test)
     set_tests_properties(mindmap_canvas_background_test PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+    # 画布背景图片：规范化/压缩、裁剪换算纯函数与裁剪窗口行为。
+    add_executable(mindmap_canvas_background_crop_test
+        tests/CanvasBackgroundCropTest.cpp ${LEAP_CACHE_TEST_SOURCES})
+    target_include_directories(mindmap_canvas_background_crop_test PRIVATE "${CMAKE_SOURCE_DIR}" "${CMAKE_SOURCE_DIR}/libs" "${LEAP_GENERATED_DIR}")
+    target_link_libraries(mindmap_canvas_background_crop_test PRIVATE ${LEAP_MAIN_TEST_LINK_LIBS})
+    if(WIN32)
+        target_link_libraries(mindmap_canvas_background_crop_test PRIVATE dwmapi bcrypt)
+    endif()
+    add_test(NAME mindmap_canvas_background_crop_test COMMAND mindmap_canvas_background_crop_test)
+    set_tests_properties(mindmap_canvas_background_crop_test PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
     # 专注模式退出按钮：50% 静态、靠近 100%、离开慢速淡回。
     add_executable(mindmap_focus_exit_button_test
